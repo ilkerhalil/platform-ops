@@ -53,7 +53,8 @@ def main() -> int:
         "runtime": {**base_env, "RUNTIME_DB": str(tmp / "runtime.db"), "GATEWAY_URL": "http://127.0.0.1:18402",
                     "OPS_URL": "http://127.0.0.1:18404"},
         "api": {**base_env, "PLATFORM_API_DB": str(tmp / "api.db"), "RUNTIME_URL": "http://127.0.0.1:18403",
-                "OPS_URL": "http://127.0.0.1:18404", "CATALOG_DIR": str(ROOT / "agent-catalog")},
+                "OPS_URL": "http://127.0.0.1:18404", "GATEWAY_URL": "http://127.0.0.1:18402",
+                "CATALOG_DIR": str(ROOT / "agent-catalog")},
     }
     procs: dict[str, subprocess.Popen] = {}
     logs: dict[str, Path] = {}
@@ -120,6 +121,44 @@ def main() -> int:
         denied_tool = next(s for s in denied_run["spans"] if s["name"] == "tool.card.limit_artir")
         assert denied_tool["attributes"]["decision"] == "deny" and denied_tool["attributes"]["rule"] == "1"
 
+        # 3) approval: risk-2 write pauses, human approves, runtime resumes with one-time grant
+        pending = httpx.post(f"{api}/v1/tasks", json={
+            "request_no": "demo-taksit", "agent": "claim-taksit", "input": "Bu harcamayı 6 taksite böl",
+            "caller": {"type": "employee", "id": "ayse"}, "environment": "pilot",
+        }, timeout=10).json()
+        for _ in range(150):
+            cur = httpx.get(f"{api}/v1/tasks/{pending['task_id']}", timeout=5).json()
+            if cur["status"] == "onay_bekliyor":
+                break
+            time.sleep(0.1)
+        assert cur["status"] == "onay_bekliyor", cur
+        assert cur["approval"]["tool"] == "card.taksitlendir"
+        approved = httpx.post(f"{api}/v1/tasks/{pending['task_id']}/approve", json={"approver": "ayse"}, timeout=10)
+        assert approved.status_code == 200, approved.text
+        for _ in range(150):
+            final = httpx.get(f"{api}/v1/tasks/{pending['task_id']}", timeout=5).json()
+            if final["status"] == "tamamlandi":
+                break
+            time.sleep(0.1)
+        assert final["status"] == "tamamlandi", final
+        assert "2.000 TL" in (final["result"] or ""), final
+
+        # 4) deny path + trace endpoint for the console
+        denied_pending = httpx.post(f"{api}/v1/tasks", json={
+            "request_no": "demo-red", "agent": "claim-taksit", "input": "Bu harcamayı 6 taksite böl",
+            "caller": {"type": "employee", "id": "ayse"}, "environment": "pilot",
+        }, timeout=10).json()
+        for _ in range(150):
+            cur2 = httpx.get(f"{api}/v1/tasks/{denied_pending['task_id']}", timeout=5).json()
+            if cur2["status"] == "onay_bekliyor":
+                break
+            time.sleep(0.1)
+        rejected = httpx.post(f"{api}/v1/tasks/{denied_pending['task_id']}/deny",
+                              json={"approver": "ayse", "reason": "yetersiz"}, timeout=10)
+        assert rejected.status_code == 200 and rejected.json()["status"] == "reddedildi", rejected.text
+        trace = httpx.get(f"{api}/v1/tasks/{ok['task_id']}/trace", timeout=5).json()
+        assert trace["available"] and any(s["name"] == "agent.run" for s in trace["spans"])
+
         console_html = httpx.get("http://127.0.0.1:18400/", timeout=5)
         assert console_html.status_code == 200 and "Agent Console" in console_html.text
 
@@ -128,6 +167,9 @@ def main() -> int:
                         "cost_usd": ok["cost_usd"], "span_count": len(spans)},
             "denied_task": {"trace_id": denied["trace_id"], "status": denied["status"], "result": denied["result"],
                             "gate_rule": denied_tool["attributes"]["rule"]},
+            "approval": {"trace_id": final["trace_id"], "status": final["status"], "result": final["result"]},
+            "deny": {"trace_id": rejected.json()["trace_id"], "status": rejected.json()["status"]},
+            "trace": {"spans": len(trace["spans"]), "cost_usd": trace.get("cost_usd")},
             "console": "http://127.0.0.1:18400/?api=http://127.0.0.1:18401",
             "services": {k: p.pid for k, p in procs.items()},
         }

@@ -4,9 +4,10 @@ Audited against the two source documents: the presentation HTML (*Agent platform
 and the Notion export (*Platform Mimarisi: docket + bizim ekleyeceklerimiz*). This repository is
 the `platform-ops` member of the six-repo workspace `agent-platform`.
 
-**Verdict: the Stage-1 vertical slice is implemented end to end, including signed eval evidence
-and a docket publish/promote/resolve path. The full document is still not covered:** Stage 2,
-Stage 3, most enterprise controls and the remaining docket-core gaps are open.
+**Verdict: Stage 1 is implemented end to end (signed eval + docket publish) and the Stage-2
+acceptance slice is now implemented too (webhook HMAC, approval pause/resume, team isolation and
+quota, console trace/approval/fleet).** Still open: Stage 3 (self-service editor, A2A, backup
+drill), AgentTeam migration, and the remaining docket-core gaps.
 
 ## Repositories
 
@@ -15,9 +16,9 @@ Stage 3, most enterprise controls and the remaining docket-core gaps are open.
 | `platform-ops` | yes | trace + cost + contracts | done (content store/eval/archive deferred) |
 | `agent-catalog` | yes | one package + test line | package digest + eval export + docket manifest CLI; signed evalkit run is in the pipeline |
 | `agent-gateway` | yes | one tool, rules 1/6, masking | beyond stage 1: rules 1–7, approvals, taint, model gate; no agentgateway/token exchange/Jira-GitHub |
-| `agent-runtime` | yes | read-only single agent, gateway-only egress | partial: loop + gateway-only HTTP; no container/network sandbox, no LangGraph/Copilot, no pause/resume |
-| `platform-api` | yes | invoke, status, cancel | done + `POST /v1/agents/{agent}/publish` (agent → version → validate → promote); webhooks/flow/team absent |
-| `agent-console` | yes | read-only run list + stop | done; editor/fleet/approval screens absent |
+| `agent-runtime` | yes | read-only single agent, gateway-only egress | loop + approval suspend/resume (`onay_bekliyor` → `POST /runs/{id}/resume`); still no container sandbox, LangGraph/Copilot adapters, memory |
+| `platform-api` | yes | invoke, status, cancel | done + publish, webhook HMAC, approval bridge, team tokens/quota/boundary, fleet, trace; flow engine and A2A absent |
+| `agent-console` | yes | read-only run list + stop | done + trace table, approve/deny buttons, fleet line, new-run form; agent authoring editor and institutional approval screen absent |
 
 ## Stage 1 acceptance list (HTML §Aşamalar)
 
@@ -26,11 +27,26 @@ Stage 3, most enterprise controls and the remaining docket-core gaps are open.
 | Written, tested, approved, published | 🟡 | package files + 3 golden cases; docket-evalkit 0.1.3 runs them against the live platform (3/3), signs the result, platform-api validates and promotes to docket `pilot` (`state=candidate`, resolve 200 version 1.0.0). Missing: editor/PR flow and a human approval screen (initial promotion needs no approver) |
 | Prompt + skill content version-locked, test evidence tied | ✅ | `package_digest` (manifest+prompt+skills+references) in every run record; `evals_digest` separate; signed eval result is stored on the docket version via `:validate` with `EVAL_REQUIRE_ATTESTATION=true`. Docket itself still does not verify the content digest |
 | Unauthorized tool denied at the gate | ✅ | gateway rule 1; e2e trace `tool.card.limit_artir` deny rule 1; unit tests |
-| Trace, cost, version on the same screen | 🟡 | console shows version + cost; trace timeline only via `platform-ops /v1/runs/{id}` (not rendered in console) |
+| Trace, cost, version on the same screen | ✅ | console shows version + cost + fleet line and renders the ops span table for the selected task |
 | Stop button stops the running run | 🟡 | cancel API + console button; runtime cancel checked per step and tested before first call; not exercised on a mid-flight long run |
 
-Stage 2 (horizontal pilot: webhooks, flow/queue, resume after approval, Jira/GitHub) — **not implemented**.
-Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill) — **not implemented**.
+Stage 2 (horizontal pilot: webhooks, flow/queue, resume after approval, Jira/GitHub):
+
+| Criterion | Status | Evidence / gap |
+|---|---|---|
+| Waiting work uses no model/tool resources and resumes on the event | ✅ | approval suspend stores state in `run.state_json`; `approve` creates one-time gateway approval and calls runtime resume → `tamamlandi` |
+| Same event twice runs once | ✅ | `/v1/webhooks/{source}` HMAC signature + delivery-id `request_no`; replay returns same task |
+| Write approval matches the approved content exactly | ✅ | approval bound to `args_digest` + trace + tool + one-time; tests reject args mismatch and reuse |
+| Same tasks no worse than AgentTeam | ❌ | no AgentTeam comparison |
+
+Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
+
+| Criterion | Status | Evidence / gap |
+|---|---|---|
+| Two teams publish without platform help | ❌ | no self-service authoring/editor; publish is an API call |
+| One team cannot see another's data | ✅ | `PLATFORM_API_TOKENS` team claim; task list/get/cancel/approve scoped; cross-team `request_no` → 409; tested |
+| Agents call each other as tools, one trace | ❌ | chain/parent fields exist, no A2A execution |
+| Backup restore drill | ❌ | not implemented |
 
 ## Gate rules and agent path
 
@@ -38,8 +54,11 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill) — **
 |---|---|---|
 | Rules 1,5,6,7 (deny) | ✅ | manifest tool list, sandbox→prod, freeze, pilot group; tested |
 | Rules 2,3,4 (approval) | ✅ | risk≥2 write, tainted write/exfil, batch>1000; one-time approval bound to `args_digest` + trace + expiry; tested |
-| Runtime pauses on approval | 🟡 | status `onay_bekliyor` + approval payload stored; no resume endpoint/UI |
-| Run-time approvals UI / institutional approval bridge | ❌ | approval creation is an unauthenticated local endpoint |
+| Runtime pauses on approval | ✅ | `onay_bekliyor` + pending state saved; `POST /v1/runs/{trace_id}/resume` continues the pending call |
+| Run-time approvals UI / institutional approval bridge | ✅ / ❌ | console Onayla/Reddet → platform-api `/approve` `/deny` → gateway one-time approval; optional `GATEWAY_APPROVAL_TOKEN`; no institutional approval-system adapter |
+| Webhook receiver | ✅ | HMAC `X-Hub-Signature-256`/`X-Signature`, `WEBHOOK_SECRET` required, delivery-id idempotency |
+| Team boundary and quota | ✅ | `PLATFORM_API_TOKENS`, `TEAM_QUOTAS`, `/v1/fleet`; tasks scoped |
+| Authoring editor | ❌ | console can start a run, not edit prompt/skill packages |
 | Identity on behalf (`kimin_adina`) | 🟡 | recorded in task/run/trace; no token exchange (RFC 8693), no user auth |
 | Agent package fields | 🟡 | manifest/prompt/skills/references/evals/CODEOWNERS, purpose; `flow.yaml`, PR workflow absent |
 | Trace metadata, no message body | ✅ | spans + attrs; no raw card/phone in spans (e2e asserts) |
@@ -65,14 +84,16 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill) — **
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
-  `pytest -q` was verified: 21 tests total (2+4+6+2+6+1). `platform-api` depends on the sibling
+  `pytest -q` was verified: 25 tests total (2+4+6+3+9+1). `platform-api` depends on the sibling
   `agent-catalog` package (`pip install -e ../agent-catalog`). `agent-catalog/contracts/` carries a
   copy of the package schema so its tests do not need a sibling checkout.
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`) and expects the six sibling repos under one workspace root.
-- Verified: 21 pytest tests pass; `e2e_demo.py` → `E2E_OK`; `eval_publish_demo.py` →
+- Verified: 25 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
+  suspend→approve→resume, deny→`reddedildi`, trace endpoint); `eval_publish_demo.py` →
   `PUBLISH_OK` with `3/3` cases, signed evidence, docket `state=candidate`, resolve version `1.0.0`;
-  browser console lists tasks, opens detail, zero console errors.
+  browser console lists tasks, renders 3 trace rows, opens the approval box, clicking Onayla moves
+  the task to `tamamlandi`, zero console errors.
 - Local mode is a process boundary, not a security boundary; model/tools are deterministic stubs
   unless `MODEL_MODE=http` points at LiteLLM/vLLM. Docket catalog seeding is an explicit step in the
   demo script (team, tools with required scopes, skill, model) — publish itself stays fail-closed on

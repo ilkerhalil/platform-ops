@@ -97,7 +97,8 @@ def main() -> int:
         docket_key = os.environ.get("DOCKET_API_KEY", "")
         api_env = {
             **base_env, "PLATFORM_API_DB": str(tmp / "api.db"), "RUNTIME_URL": "http://127.0.0.1:18403",
-            "OPS_URL": "http://127.0.0.1:18404", "CATALOG_DIR": str(ROOT / "agent-catalog"),
+            "OPS_URL": "http://127.0.0.1:18404", "GATEWAY_URL": "http://127.0.0.1:18402",
+            "CATALOG_DIR": str(ROOT / "agent-catalog"),
         }
         if docket_url and docket_key:
             api_env.update({"DOCKET_URL": docket_url, "DOCKET_API_KEY": docket_key, "DOCKET_TENANT": TENANT, "DOCKET_ENV": "pilot"})
