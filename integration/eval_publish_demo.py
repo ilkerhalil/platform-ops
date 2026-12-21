@@ -130,6 +130,12 @@ def main() -> int:
             res = httpx.post("http://127.0.0.1:18401/v1/agents/" + AGENT + "/publish",
                              json={"eval_result": evidence, "git_commit": os.environ.get("GIT_COMMIT", "local"),
                                    "promote": True, "env": "pilot", "region": "default"}, timeout=30)
+            summary["publish_request"] = {"status": res.status_code, "body": res.json()}
+            if res.status_code == 202:
+                pid = res.json()["promotion_id"]
+                res = httpx.post(f"http://127.0.0.1:18401/v1/promotions/{pid}/approve",
+                                 json={"approver": "demo-approver"}, timeout=30)
+                summary["promotion_approval"] = {"promotion_id": pid, "status": res.status_code}
             summary["publish_status"] = res.status_code
             summary["publish"] = res.json()
             if res.status_code == 200:
