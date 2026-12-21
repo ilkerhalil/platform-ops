@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-platform.local/contracts/approval.schema.json",
+  "title": "Run-time approval",
+  "description": "One-time approval bound to the exact tool and argument digest (args_digest), not only the tool name.",
+  "type": "object",
+  "required": ["approval_id", "trace_id", "tool", "args_digest", "approved_by", "single_use", "expires_at"],
+  "properties": {
+    "approval_id": {"type": "string", "minLength": 1},
+    "trace_id": {"type": "string", "minLength": 1},
+    "tool": {"type": "string", "minLength": 1},
+    "args_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "approved_by": {"type": "string", "minLength": 1},
+    "single_use": {"type": "boolean"},
+    "expires_at": {"type": "string", "format": "date-time"},
+    "used_at": {"type": ["string", "null"], "format": "date-time"}
+  }
+}
