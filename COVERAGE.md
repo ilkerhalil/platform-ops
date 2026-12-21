@@ -77,7 +77,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Prompt/skill content digest in docket registry | ❌ (platform `package_digest` carried per run; not checked by docket) |
 | Eval evidence bound to the version | ✅ closed: signed evalkit result stored on the docket version with `EVAL_REQUIRE_ATTESTATION=true` |
 | `audit_event.detail` inside the Merkle root | ❌ |
-| Separate eval and manifest signing keys | ❌ (same HMAC key in the local demo) |
+| Separate eval and manifest signing keys | ✅ server: `EVAL_SIGNING_KEY` gives eval attestations their own HMAC kid (`eval`), falling back to the manifest signer when empty; demo can sign evalkit with `REGISTRY_EVAL_KEY` distinct from `REGISTRY_SIGNING_KEY` |
 | Run-time human approval inside docket | ❌ (gateway approvals only) |
 | Agent code isolation in runner | ❌ (runtime process boundary; no container sandbox) |
 
