@@ -199,6 +199,25 @@ def main() -> int:
         assert len(flow_trace.get("children") or []) == 2, flow_trace
         assert all(c["spans"] for c in flow_trace["children"]), flow_trace
 
+        # 5c) parallel flow: two branches run concurrently, then merge step
+        par_task = httpx.post(f"{api}/v1/flows/claim-parallel-flow/run", json={
+            "request_no": "demo-parallel", "input": "Kartımın ekstre borcu ne kadar?",
+            "caller": {"type": "employee", "id": "ayse"}, "environment": "pilot",
+        }, timeout=10)
+        assert par_task.status_code == 202, par_task.text
+        par_id = par_task.json()["task_id"]
+        for _ in range(250):
+            par_final = httpx.get(f"{api}/v1/tasks/{par_id}", timeout=5).json()
+            if par_final["status"] in {"tamamlandi", "basarisiz", "iptal_edildi"}:
+                break
+            time.sleep(0.1)
+        assert par_final["status"] == "tamamlandi", par_final
+        assert [s["id"] for s in par_final["flow_steps"]] == ["triage", "taksit", "merge"]
+        assert all(s["status"] == "tamamlandi" for s in par_final["flow_steps"]), par_final
+        assert "12.450 TL" in (par_final["result"] or ""), par_final
+        par_trace = httpx.get(f"{api}/v1/tasks/{par_id}/trace", timeout=5).json()
+        assert len(par_trace.get("children") or []) == 3, par_trace
+
         # 6) live eval loop: golden cases through the live API, pass/fail report
         live = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "live_eval.py"), "--api", api,
@@ -229,6 +248,10 @@ def main() -> int:
             "flow": {"trace_id": flow_final["trace_id"], "result": flow_final["result"],
                      "steps": [s["id"] + ":" + s["status"] for s in flow_final["flow_steps"]],
                      "children": len(flow_trace["children"])},
+            "parallel_flow": {"trace_id": par_final["trace_id"],
+                              "steps": [s["id"] + ":" + s["status"] for s in par_final["flow_steps"]],
+                              "result": par_final["result"],
+                              "children": len(par_trace["children"])},
             "backup_restore": {"databases": backup["backup"]["databases"], "integrity": backup["restore"]["integrity"]},
             "live_eval": {"passed": live_report["passed"], "total": live_report["total"],
                           "success_rate": live_report["success_rate"]},

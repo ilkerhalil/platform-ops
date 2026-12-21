@@ -135,9 +135,11 @@ children and their spans.
 | başarı dalı | `on_success` | next step id or `end` (default) |
 | hata dalı | `on_failure` | next step id or `end` (default) |
 | girdi şablonu | `input` | `{{input}}`, `{{prev}}`, `{{steps.<id>}}` |
+| paralel dal | `parallel[]` | `[{id, agent, input}]`; branches run concurrently; stage succeeds only when all succeed; `max_steps` counts branches |
 | akış görevi | task `flow_name` | flow name on parent task |
-| adım kayıtları | task `flow_steps[]` | `{id, agent, status, task_id, trace_id, result, error}` |
+| adım kayıtları | task `flow_steps[]` | `{id, agent, parent_step?, status, task_id, trace_id, result, error}` |
 | döngü | — | rejected at load (`FlowError`), plus `flow_max_steps_exceeded` at runtime |
+| kuyruk | `QUEUE_CONCURRENCY` | in-process FIFO; default 6; `GET /v1/queue` → `concurrency, active, queued, tasks[{position}]`; `payload_json` persists queued payload |
 
 ## Promotion approval (human gate)
 
@@ -164,7 +166,8 @@ Approval is refused with `409 package_changed` if the catalog digest changed aft
 ## Endpoint map (stage 1 + slices)
 
 - `platform-api` :8401 — tasks `/v1/tasks`, approval bridge `/v1/tasks/{id}/approve|deny`,
-  trace `/v1/tasks/{id}/trace`, fleet `/v1/fleet`, flows `/v1/flows`, `/v1/flows/{name}/run`,
+  trace `/v1/tasks/{id}/trace`, fleet `/v1/fleet`, queue `/v1/queue`, flows `/v1/flows`,
+  `/v1/flows/{name}/run`,
   webhooks `/v1/webhooks/{source}`, authoring `/v1/agents/{agent}/package|draft|propose|eval|publish`,
   promotions `/v1/promotions`, `/v1/promotions/{id}/approve|reject`,
   token exchange `/v1/tokens/exchange|verify`.
