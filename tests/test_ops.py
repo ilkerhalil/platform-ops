@@ -99,6 +99,7 @@ def test_collector_masks_personal_data_and_clusters_errors(tmp_path, monkeypatch
          "status": "error", "attributes": {"error": "order 98765 failed"}},
     ]}
     assert client.post("/v1/traces/spans", json=spans).status_code == 202
+    assert client.post("/v1/traces/spans", json=spans).status_code == 202  # re-delivery must not double count
     con = _connect()
     attrs = json.loads(con.execute("SELECT attributes_json FROM span WHERE trace_id='tkp_mask' AND span_id='s1'").fetchone()[0])
     con.close()

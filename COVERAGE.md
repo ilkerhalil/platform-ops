@@ -27,7 +27,7 @@ local capture server).**
 
 | Criterion | Status | Evidence / gap |
 |---|---|---|
-| Written, tested, approved, published | 🟡 | package files + 3 golden cases; docket-evalkit 0.1.3 runs them against the live platform (3/3), signs the result, platform-api validates and promotes to docket `pilot` (`state=candidate`, resolve 200 version 1.0.0). Missing: editor/PR flow and a human approval screen (initial promotion needs no approver) |
+| Written, tested, approved, published | 🟡 | package files + 3 golden cases; self-service `/eval` runs docket-evalkit 0.1.4 against the live platform (3/3) and signs the evidence; `/draft` + `/propose` + `/publish` exist and promote to docket `pilot` (`state=candidate`). Missing: console authoring UI and a human approval screen (initial promotion needs no approver) |
 | Prompt + skill content version-locked, test evidence tied | ✅ | `package_digest` (manifest+prompt+skills+references) in every run record; `evals_digest` separate; signed eval result is stored on the docket version via `:validate` with `EVAL_REQUIRE_ATTESTATION=true`. Docket itself still does not verify the content digest |
 | Unauthorized tool denied at the gate | ✅ | gateway rule 1; e2e trace `tool.card.limit_artir` deny rule 1; unit tests |
 | Trace, cost, version on the same screen | ✅ | console shows version + cost + fleet line and renders the ops span table for the selected task |
@@ -78,7 +78,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Contracts §11 | 🟡 | `run`, `approval`, `agent-package` schemas exist; JSON keys are English, mapping documented in workspace README |
 | A2A state mapping | ✅ | `a2a_state` on task; `agent.peer_call` executes a child task with `parent_trace_id`/chain; parent `/trace` returns child spans |
 | AgentTeam migration | ✅ | `import-agentteam` converter + `migrate-poll` idempotent inbox poller (sha256 ledger, bundles, failed rows) + `render_dashboard` escaped static HTML; CLI `--watch`; tests. Inbox is the adapter point (no real AgentTeam API in workspace) |
-| Signed eval evidence produced and verified | ✅ | docket-evalkit 0.1.3 (fixes extras-after-signing bug); attestation verified locally and by docket validate |
+| Signed eval evidence produced and verified | ✅ | docket-evalkit 0.1.4 (fixes extras-after-signing bug, records package_digest); attestation verified locally and by docket validate |
 | Publish to docket (agent, version, validate, promote) | ✅ | `POST /v1/agents/{agent}/publish`; verified against docket 0.10.2 with `EVAL_REQUIRE_ATTESTATION=true`; resolve `pilot` returns 1.0.0 |
 
 ## Docket core gaps from the Notion note (§12)

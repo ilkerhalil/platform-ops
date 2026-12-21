@@ -344,6 +344,7 @@ def add_spans(body: SpansIn) -> dict[str, Any]:
         existing = con.execute("SELECT 1 FROM run WHERE trace_id=?", (body.trace_id,)).fetchone()
         for s in body.spans:
             attrs = mask_attributes(s.attributes)
+            previous = con.execute("SELECT status FROM span WHERE trace_id=? AND span_id=?", (body.trace_id, s.span_id)).fetchone()
             con.execute(
                 """INSERT INTO span VALUES (?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(trace_id, span_id) DO UPDATE SET
@@ -362,7 +363,8 @@ def add_spans(body: SpansIn) -> dict[str, Any]:
                     json.dumps(attrs, ensure_ascii=False),
                 ),
             )
-            _record_error_cluster(con, body.trace_id, s.name, s.status, attrs)
+            if s.status == "error" and (previous is None or previous["status"] != "error"):
+                _record_error_cluster(con, body.trace_id, s.name, s.status, attrs)
         con.commit()
         return {"accepted": len(body.spans), "run_registered": existing is not None}
     finally:
@@ -437,6 +439,7 @@ def otlp_traces(body: dict[str, Any]) -> dict[str, Any]:
     try:
         for s in converted:
             attrs = mask_attributes(s["attributes"])
+            previous = con.execute("SELECT status FROM span WHERE trace_id=? AND span_id=?", (s["trace_id"], s["span_id"])).fetchone()
             con.execute(
                 """INSERT INTO span VALUES (?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(trace_id, span_id) DO UPDATE SET
@@ -446,7 +449,8 @@ def otlp_traces(body: dict[str, Any]) -> dict[str, Any]:
                 (s["trace_id"], s["span_id"], s["parent_span_id"], s["name"], s["kind"],
                  s["start_ns"], s["end_ns"], s["status"], json.dumps(attrs, ensure_ascii=False)),
             )
-            _record_error_cluster(con, s["trace_id"], s["name"], s["status"], attrs)
+            if s["status"] == "error" and (previous is None or previous["status"] != "error"):
+                _record_error_cluster(con, s["trace_id"], s["name"], s["status"], attrs)
         con.commit()
         return {"accepted": len(converted), "traces": sorted(trace_ids)}
     finally:
