@@ -24,10 +24,11 @@ not accept them as input.
 | `adim` | `steps` | model+tool iterations |
 | `sonuc` / `hata` | `result` / `error` | terminal outcome |
 | `onay` | `approval` | pending approval payload when `onay_bekliyor` |
-| `paket_ozeti` | `package_digest` | sha256 over manifest + prompt + skills + references |
+| `paket_ozeti` | `package_digest` | sha256 over manifest + prompt + skills + references + optional `flow.yaml` |
 | `eval_ozeti` | `evals_digest` | sha256 over `evals/`; changes separately from package content |
 | `pilot_grubu` | `pilot_group` | required when manifest has `pilot_groups` |
 | `ekip` | `team` | derived from bearer token team, used for boundary/quota |
+| — | `session_id` | optional; passed to runtime and flow child tasks for session transcript/memory |
 | — | `a2a_state` | A2A mapping of `status` (below) |
 
 ### Status values and A2A mapping
@@ -85,8 +86,8 @@ rejected. The gateway consumes a docket runtime-approval id as well when configu
 | — | `evals_digest` | computed over eval cases |
 | — | `evals/cases.yaml` | golden cases (`id`, `input`, `expect_contains`, `must_not_contain`) |
 
-`package_digest = sha256(canonical list of sha256(manifest.yaml, system_prompt, skills/**, references/**))`.
-Edits to prompt/skill/reference/manifest change `package_digest`; edits to eval cases change
+`package_digest = sha256(canonical list of sha256(manifest.yaml, system_prompt, skills/**, references/**, flow.yaml if present))`.
+Edits to prompt/skill/reference/manifest/flow change `package_digest`; edits to eval cases change
 `evals_digest` only. Every task/run records the `package_digest` it ran.
 
 ## Signed eval evidence
@@ -123,8 +124,8 @@ Masking (cards, phones, secret-named keys) happens in platform-ops at span and O
 ## Flow definition (`flow.yaml`)
 
 Optional per package; `flow.yaml` is part of `package_digest`. Flow runs create one child task
-per step with `parent_trace_id` = flow trace, so `/v1/tasks/{flow_id}/trace` returns the step
-children and their spans.
+per sequential step (or one per parallel branch) with `parent_trace_id` = flow trace, so
+`/v1/tasks/{flow_id}/trace` returns the stage children and their spans.
 
 | Field / concept | Wire key | Notes |
 |---|---|---|
@@ -156,11 +157,12 @@ children and their spans.
 
 | Field / concept | Wire key | Notes |
 |---|---|---|
-| sandbox isteği | `AgentSandbox.spec.agent` | required; other spec fields: `traceId`, `image`, `gatewayImage`, `modelMode`, `modelBaseUrl`, `opsUrl`, `otelEndpoint`, `platformApiUrl`, `ttlSeconds`, `labels` |
+| sandbox isteği | `AgentSandbox.spec.agent` | required; other spec fields: `traceId`, `image`, `gatewayImage`, `modelMode`, `modelBaseUrl`, `opsUrl`, `otelEndpoint`, `platformApiUrl`, `ttlSeconds`, `persistence` (`enabled` default true, `size`, `storageClassName`), `labels` |
 | durum | `status.phase` | `Pending`, `Starting`, `Ready`, `Failed`, `Succeeded`; also `podName`, `podIP`, `observedGeneration`, `message` |
 | pod | `<name>-sandbox` Pod | runtime + gateway sidecar, localhost gateway, read-only rootfs, non-root, cap-drop ALL, no SA token |
+| veri | `<name>-data` PVC | `/data` for runtime+gateway SQLite (session/memory) when persistence enabled; `enabled:false` → memory `emptyDir` |
 | ağ | `<name>-egress` NetworkPolicy | egress deny-all (no egress rule); loopback works |
-| yaşam döngüsü | ownerReferences | deleting CR GCs Pod + NetworkPolicy; `ttlSeconds` deletes CR; generation changes recreate Pod |
+| yaşam döngüsü | ownerReferences | deleting CR GCs Pod, NetworkPolicy + PVC; `ttlSeconds` deletes CR; generation changes recreate Pod |
 
 ## Promotion approval (human gate)
 
@@ -194,12 +196,14 @@ Approval is refused with `409 package_changed` if the catalog digest changed aft
   token exchange `/v1/tokens/exchange|verify`.
 - `platform-ops` :8404 — `/v1/runs`, `/v1/traces/spans`, `/v1/otel/v1/traces`,
   `/v1/content`, `/v1/error-clusters`, `/v1/cost`.
-- `agent-runtime` :8403 — `/v1/runs`, `/v1/runs/{id}/cancel|resume`.
+- `agent-runtime` :8403 — `/v1/runs`, `/v1/runs/{id}/cancel|resume`, sessions
+  `/v1/sessions/{id}`, `/v1/sessions/{id}/messages`, `/v1/sessions/{id}/memory`.
 - `agent-gateway` :8402 — `/v1/tools/call`, `/v1/model/complete`, `/v1/approvals`,
   `/v1/agentgateway/tools`, `/v1/agents/{agent}/freeze`.
 
 ## Related
 
 - Schemas: `platform-ops/contracts/*.schema.json`
+- Kubernetes operator: `agent-runtime/k8s/README.md` (`AgentSandbox` CRD/RBAC/operator manifests)
 - Coverage and open gaps: `platform-ops/COVERAGE.md`
 - Workspace summary: `README.md`

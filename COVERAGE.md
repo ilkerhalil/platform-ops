@@ -4,13 +4,15 @@ Audited against the two source documents: the presentation HTML (*Agent platform
 and the Notion export (*Platform Mimarisi: docket + bizim ekleyeceklerimiz*). This repository is
 the `platform-ops` member of the six-repo workspace `agent-platform`.
 
-**Verdict: the two partial headings are closed: self-service publish now runs the signed eval itself
-(`POST /v1/agents/{agent}/eval`; no CLI step) and AgentTeam migration has an idempotent inbox poller,
-ledger and escaped HTML dashboard. The remaining local code gaps are also closed: collector-side
-masking + error clustering, S3 Object Lock (COMPLIANCE) WORM delivery, and an AgentTeam comparison
-harness. Only two external validation steps remain: a real AgentTeam baseline export to compare
-against, and a provisioned S3 Object Lock bucket (the SigV4/object-lock path is tested against a
-local capture server).**
+**Verdict: both partial headings are closed and the local code gaps are closed** — self-service
+publish runs the signed eval itself (`POST /v1/agents/{agent}/eval`, no CLI step), AgentTeam
+migration has an idempotent inbox poller/ledger/escaped HTML dashboard and a comparison harness,
+collector-side masking + error clustering, WORM delivery (real RustFS Object Lock COMPLIANCE
+verified), sequential/parallel flows, an in-process task queue, persistent sessions/memory, and a
+Kubernetes `AgentSandbox` operator with PVC-backed session persistence. **Remaining items are
+external integrations or production hardening**: a real AgentTeam baseline export, a live
+AgentTeam API adapter, bank-side approval integration, a provisioned S3 Object Lock bucket, real
+agentgateway/Copilot sidecars, a distributed queue, and end-user login/bank approval UI.
 
 ## Repositories
 
@@ -19,9 +21,9 @@ local capture server).**
 | `platform-ops` | yes | trace + cost + contracts | done + encrypted content store, collector masking + error clusters, OTel collector, backup/restore drill |
 | `agent-catalog` | yes | one package + test line | package digest + eval export + docket manifest CLI; AgentTeam importer/poller/ledger/dashboard + comparison harness |
 | `agent-gateway` | yes | one tool, rules 1/6, masking | beyond stage 1: rules 1–7, approvals, taint, model gate; Jira/GitHub adapters; agentgateway discovery; langgraph/copilot sidecar adapter |
-| `agent-runtime` | yes | read-only single agent, gateway-only egress | loop + approval suspend/resume; OTLP export; container/network sandbox images |
-| `platform-api` | yes | invoke, status, cancel | done + publish, self-service draft/propose/eval/publish, webhook HMAC, approval bridge, team tokens/quota, fleet, trace, A2A, RFC 8693 exchange |
-| `agent-console` | yes | read-only run list + stop | done + trace table, approve/deny buttons, fleet line, new-run form, authoring UI (load/draft/propose/eval/publish), promotion approval screen (Yayın Onayları); bank-side approval integration absent |
+| `agent-runtime` | yes | read-only single agent, gateway-only egress | loop + approval suspend/resume; OTLP export; container/network sandbox images; Kubernetes `AgentSandbox` operator (hardened Pod, egress deny-all, PVC persistence); session transcript + memory API |
+| `platform-api` | yes | invoke, status, cancel | done + publish, self-service draft/propose/eval/publish, webhook HMAC, approval bridge, team tokens/quota, fleet, trace, A2A, RFC 8693 exchange, flow runner (sequential + parallel), in-process queue, `session_id` pass-through |
+| `agent-console` | yes | read-only run list + stop | done + trace table (flow children), approve/deny buttons, fleet line, queue line, new-run/flow forms with optional session, authoring UI (load/draft/propose/eval/publish), promotion approval screen (Yayın Onayları); bank-side approval integration absent |
 
 ## Stage 1 acceptance list (HTML §Aşamalar)
 
@@ -40,6 +42,7 @@ Stage 2 (horizontal pilot: webhooks, flow/queue, resume after approval, Jira/Git
 | Waiting work uses no model/tool resources and resumes on the event | ✅ | approval suspend stores state in `run.state_json`; `approve` creates one-time gateway approval and calls runtime resume → `tamamlandi` |
 | Same event twice runs once | ✅ | `/v1/webhooks/{source}` HMAC signature + delivery-id `request_no`; replay returns same task |
 | Write approval matches the approved content exactly | ✅ | approval bound to `args_digest` + trace + tool + one-time; tests reject args mismatch and reuse |
+| Flow/queue: queued and parallel work | ✅ | sequential `flow.yaml` + parallel branches (`claim-flow`, `claim-parallel-flow`); in-process FIFO queue with `QUEUE_CONCURRENCY`, `/v1/queue`, cancel-before-start, `payload_json` recovery; distributed queue remains out of scope |
 | Same tasks no worse than AgentTeam | 🟡 | `scripts/compare_agentteam.py` + `agent_catalog.benchmark` compare our live results with an AgentTeam baseline export (rate, delta, per-case regressions, no-worse verdict; tests). A real AgentTeam baseline export is not present in this workspace |
 
 Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
@@ -96,6 +99,20 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Run-time human approval inside docket | ✅ | registry `/v1/runtime-approvals` (request/decide/consume, single-use, trace+tool+args-bound, audited); platform-api creates/decides on approve/deny; gateway consumes the docket approval before allowing a tool when `DOCKET_URL` is set; test + migrations 028 |
 | Agent code isolation in runner | ✅ | Dockerfiles; `scripts/sandbox_demo.py`: runtime + gateway on `--internal` network, read-only rootfs, non-root, cap-drop ALL, no-new-privileges; external egress blocked and loop still works (`SANDBOX_OK`) |
 
+## Open items (external / production)
+
+| Item | State | Note |
+|---|---|---|
+| AgentTeam baseline export | 🟡 | comparison harness + tests ready; real result export absent |
+| AgentTeam live API adapter | ❌ | inbox import/poller is the adapter point; no live API client |
+| Bank approval-system bridge | ❌ | internal approve/deny + docket runtime approvals + promotion approval screen exist; no bank workflow adapter |
+| Production S3 Object Lock bucket | ❌ | SigV4 COMPLIANCE path verified against real RustFS; no provisioned bucket |
+| Real agentgateway server | ❌ | metadata discovery + gated tool call compatible; real server not wired |
+| Real Copilot / LangGraph sidecar | ❌ | `/v1/complete` adapters tested with fake sidecar; no real service |
+| Distributed/durable queue | ❌ | in-process FIFO + startup requeue; no Redis/Rabbit/SQS |
+| End-user login / bank-side approval UI | ❌ | static service tokens + exchanged JWT; no user login UI |
+| Live console publish against a real docket | 🟡 | API/UI + `eval_publish_demo.py` verified; console publish with live docket not run end to end |
+
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
@@ -105,8 +122,10 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`, `k8s_demo.py`) and expects the six sibling repos under one workspace root.
 - Verified: 53 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
-  suspend→approve→resume, deny→`reddedildi`, trace endpoint, SQLite backup/restore drill); `eval_publish_demo.py` →
-  `PUBLISH_OK` with `3/3` cases, signed evidence carrying `package_digest`, docket `state=candidate`, resolve version `1.0.0`;
+  suspend→approve→resume, deny→`reddedildi`, trace endpoint, sequential + parallel flow, `e2e-session`
+  with 4 messages + memory, SQLite backup/restore drill); `eval_publish_demo.py` → `EVIDENCE_OK`
+  (3/3, signed evidence carrying `package_digest`) without a docket, or `PUBLISH_OK` against a
+  running docket with `state=candidate` and resolve version `1.0.0`;
   `k8s_demo.py` → `K8S_OK` on kind (`aplat` cluster): AgentSandbox CR → hardened runtime+gateway Pod +
   deny-all-egress NetworkPolicy + `-data` PVC, task run via `kubectl exec` returns `12.450 TL`,
   external egress blocked, Pod recreated after spec change while the session retains 4 messages,
