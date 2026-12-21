@@ -40,7 +40,7 @@ def main() -> int:
          {"RUNTIME_DB": str(DATA / "runtime.db"), "GATEWAY_URL": "http://127.0.0.1:8402", "OPS_URL": "http://127.0.0.1:8404"}),
         ("api", [py, "-m", "uvicorn", "platform_api.app:app", "--host", "127.0.0.1", "--port", "8401", "--log-level", "warning"],
          {"PLATFORM_API_DB": str(DATA / "api.db"), "RUNTIME_URL": "http://127.0.0.1:8403",
-          "OPS_URL": "http://127.0.0.1:8404", "CATALOG_DIR": str(ROOT / "agent-catalog")}),
+          "OPS_URL": "http://127.0.0.1:8404", "CATALOG_DIR": os.environ.get("CATALOG_DIR", str(ROOT / "agent-catalog"))}),
         ("console", [py, str(ROOT / "agent-console" / "serve.py"), "--port", "8400"], {}),
     ]
     procs: list[subprocess.Popen] = []

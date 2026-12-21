@@ -21,13 +21,13 @@ local capture server).**
 | `agent-gateway` | yes | one tool, rules 1/6, masking | beyond stage 1: rules 1–7, approvals, taint, model gate; Jira/GitHub adapters; agentgateway discovery; langgraph/copilot sidecar adapter |
 | `agent-runtime` | yes | read-only single agent, gateway-only egress | loop + approval suspend/resume; OTLP export; container/network sandbox images |
 | `platform-api` | yes | invoke, status, cancel | done + publish, self-service draft/propose/eval/publish, webhook HMAC, approval bridge, team tokens/quota, fleet, trace, A2A, RFC 8693 exchange |
-| `agent-console` | yes | read-only run list + stop | done + trace table, approve/deny buttons, fleet line, new-run form; no authoring UI |
+| `agent-console` | yes | read-only run list + stop | done + trace table, approve/deny buttons, fleet line, new-run form, authoring UI (load/draft/propose/eval/publish); institutional approval screen absent |
 
 ## Stage 1 acceptance list (HTML §Aşamalar)
 
 | Criterion | Status | Evidence / gap |
 |---|---|---|
-| Written, tested, approved, published | 🟡 | package files + 3 golden cases; self-service `/eval` runs docket-evalkit 0.1.4 against the live platform (3/3) and signs the evidence; `/draft` + `/propose` + `/publish` exist and promote to docket `pilot` (`state=candidate`). Missing: console authoring UI and a human approval screen (initial promotion needs no approver) |
+| Written, tested, approved, published | 🟡 | package files + 3 golden cases; self-service `/eval` runs docket-evalkit 0.1.4 against the live platform (3/3) and signs the evidence; `/draft` + `/propose` + `/publish` and the console authoring UI exist and promote to docket `pilot` (`state=candidate`). Missing: a separate human approval screen for initial promotion (initial promotion needs no approver) |
 | Prompt + skill content version-locked, test evidence tied | ✅ | `package_digest` (manifest+prompt+skills+references) in every run record; `evals_digest` separate; signed eval result is stored on the docket version via `:validate` with `EVAL_REQUIRE_ATTESTATION=true`. Docket itself still does not verify the content digest |
 | Unauthorized tool denied at the gate | ✅ | gateway rule 1; e2e trace `tool.card.limit_artir` deny rule 1; unit tests |
 | Trace, cost, version on the same screen | ✅ | console shows version + cost + fleet line and renders the ops span table for the selected task |
@@ -62,7 +62,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Institutional approval-system bridge | ❌ | internal approve/deny and docket runtime approvals exist; no external bank workflow adapter |
 | Webhook receiver | ✅ | HMAC `X-Hub-Signature-256`/`X-Signature`, `WEBHOOK_SECRET` required, delivery-id idempotency |
 | Team boundary and quota | ✅ | `PLATFORM_API_TOKENS`, `TEAM_QUOTAS`, `/v1/fleet`; tasks scoped |
-| Authoring editor | 🟡 | platform-api `/draft`, `/propose`, `/eval`, `/publish` work; console has no authoring UI yet |
+| Authoring editor | ✅ | console "Agent Düzenle": package load (`GET /v1/agents/{agent}/package`), prompt/skill edit, draft save with `expected_digest`, propose, eval, publish (eval evidence digest checked before publish); API team-scoped; browser-tested load→save→eval→propose with zero errors |
 | Identity on behalf (`kimin_adina`) | ✅ | recorded in task/run/trace; RFC 8693 exchange/verify; exchanged JWT accepted as API bearer with signature/exp/iss/aud/team checks, task scope + agent scope; caller recorded as `on_behalf` from claims; static service tokens still work; no end-user login UI |
 | Agent package fields | 🟡 | manifest/prompt/skills/references/evals/CODEOWNERS, purpose; propose/GitHub PR flow present; `flow.yaml` absent |
 | Trace metadata, no message body | ✅ | spans + attrs; no raw card/phone in spans (e2e asserts) |
@@ -95,12 +95,12 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
-  `pytest -q` was verified: 39 tests total (6+7+7+3+15+1). `platform-api` depends on the sibling
+  `pytest -q` was verified: 40 tests total (6+7+7+3+16+1). `platform-api` depends on the sibling
   `agent-catalog` package (`pip install -e ../agent-catalog`). `agent-catalog/contracts/` carries a
   copy of the package schema so its tests do not need a sibling checkout.
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`) and expects the six sibling repos under one workspace root.
-- Verified: 39 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
+- Verified: 40 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
   suspend→approve→resume, deny→`reddedildi`, trace endpoint, SQLite backup/restore drill); `eval_publish_demo.py` →
   `PUBLISH_OK` with `3/3` cases, signed evidence carrying `package_digest`, docket `state=candidate`, resolve version `1.0.0`;
   browser console lists tasks, renders 3 trace rows, opens the approval box, clicking Onayla moves
