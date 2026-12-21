@@ -179,6 +179,26 @@ def main() -> int:
         assert child["agent"] == "claim-triage" and child["parent_trace_id"] == a2a_task["trace_id"]
         assert child["chain"] == ["claim-coordinator", "claim-triage"]
 
+        # 5b) flow: claim-triage -> claim-taksit sequential flow, children under the flow trace
+        flow_task = httpx.post(f"{api}/v1/flows/claim-flow/run", json={
+            "request_no": "demo-flow", "input": "Kartımın ekstre borcu ne kadar?",
+            "caller": {"type": "employee", "id": "ayse"}, "environment": "pilot",
+        }, timeout=10)
+        assert flow_task.status_code == 202, flow_task.text
+        flow_id = flow_task.json()["task_id"]
+        for _ in range(250):
+            flow_final = httpx.get(f"{api}/v1/tasks/{flow_id}", timeout=5).json()
+            if flow_final["status"] in {"tamamlandi", "basarisiz", "iptal_edildi"}:
+                break
+            time.sleep(0.1)
+        assert flow_final["status"] == "tamamlandi", flow_final
+        assert [s["id"] for s in flow_final["flow_steps"]] == ["triage", "taksit"]
+        assert all(s["status"] == "tamamlandi" for s in flow_final["flow_steps"]), flow_final
+        assert "12.450 TL" in (flow_final["result"] or ""), flow_final
+        flow_trace = httpx.get(f"{api}/v1/tasks/{flow_id}/trace", timeout=5).json()
+        assert len(flow_trace.get("children") or []) == 2, flow_trace
+        assert all(c["spans"] for c in flow_trace["children"]), flow_trace
+
         # 6) live eval loop: golden cases through the live API, pass/fail report
         live = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "live_eval.py"), "--api", api,
@@ -206,6 +226,9 @@ def main() -> int:
             "trace": {"spans": len(trace["spans"]), "cost_usd": trace.get("cost_usd")},
             "a2a": {"trace_id": a2a_final["trace_id"], "result": a2a_final["result"],
                     "child_trace_id": child["trace_id"], "chain": child["chain"]},
+            "flow": {"trace_id": flow_final["trace_id"], "result": flow_final["result"],
+                     "steps": [s["id"] + ":" + s["status"] for s in flow_final["flow_steps"]],
+                     "children": len(flow_trace["children"])},
             "backup_restore": {"databases": backup["backup"]["databases"], "integrity": backup["restore"]["integrity"]},
             "live_eval": {"passed": live_report["passed"], "total": live_report["total"],
                           "success_rate": live_report["success_rate"]},

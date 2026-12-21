@@ -120,6 +120,25 @@ Required before publish/approval:
 `GET /v1/tasks/{id}/trace` returns the run's spans, plus `children` for A2A sub-tasks.
 Masking (cards, phones, secret-named keys) happens in platform-ops at span and OTLP ingest.
 
+## Flow definition (`flow.yaml`)
+
+Optional per package; `flow.yaml` is part of `package_digest`. Flow runs create one child task
+per step with `parent_trace_id` = flow trace, so `/v1/tasks/{flow_id}/trace` returns the step
+children and their spans.
+
+| Field / concept | Wire key | Notes |
+|---|---|---|
+| akış adı | `name` | resolved by `GET /v1/flows`, `POST /v1/flows/{name}/run` |
+| başlangıç | `start` | defaults to first step |
+| adım sınırı | `max_steps` | 1..16; runtime also guards |
+| adım | `steps[]` | `id` (unique), `agent` (existing package), `input` template |
+| başarı dalı | `on_success` | next step id or `end` (default) |
+| hata dalı | `on_failure` | next step id or `end` (default) |
+| girdi şablonu | `input` | `{{input}}`, `{{prev}}`, `{{steps.<id>}}` |
+| akış görevi | task `flow_name` | flow name on parent task |
+| adım kayıtları | task `flow_steps[]` | `{id, agent, status, task_id, trace_id, result, error}` |
+| döngü | — | rejected at load (`FlowError`), plus `flow_max_steps_exceeded` at runtime |
+
 ## Promotion approval (human gate)
 
 `POST /v1/agents/{agent}/publish` with `promote: true` does not touch docket; it creates a
@@ -145,8 +164,8 @@ Approval is refused with `409 package_changed` if the catalog digest changed aft
 ## Endpoint map (stage 1 + slices)
 
 - `platform-api` :8401 — tasks `/v1/tasks`, approval bridge `/v1/tasks/{id}/approve|deny`,
-  trace `/v1/tasks/{id}/trace`, fleet `/v1/fleet`, webhooks `/v1/webhooks/{source}`,
-  authoring `/v1/agents/{agent}/package|draft|propose|eval|publish`,
+  trace `/v1/tasks/{id}/trace`, fleet `/v1/fleet`, flows `/v1/flows`, `/v1/flows/{name}/run`,
+  webhooks `/v1/webhooks/{source}`, authoring `/v1/agents/{agent}/package|draft|propose|eval|publish`,
   promotions `/v1/promotions`, `/v1/promotions/{id}/approve|reject`,
   token exchange `/v1/tokens/exchange|verify`.
 - `platform-ops` :8404 — `/v1/runs`, `/v1/traces/spans`, `/v1/otel/v1/traces`,

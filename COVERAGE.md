@@ -64,7 +64,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Team boundary and quota | ✅ | `PLATFORM_API_TOKENS`, `TEAM_QUOTAS`, `/v1/fleet`; tasks scoped |
 | Authoring editor | ✅ | console "Agent Düzenle": package load (`GET /v1/agents/{agent}/package`), prompt/skill edit, draft save with `expected_digest`, propose, eval, publish (eval evidence digest checked before publish); API team-scoped; browser-tested load→save→eval→propose with zero errors |
 | Identity on behalf (`kimin_adina`) | ✅ | recorded in task/run/trace; RFC 8693 exchange/verify; exchanged JWT accepted as API bearer with signature/exp/iss/aud/team checks, task scope + agent scope; caller recorded as `on_behalf` from claims; static service tokens still work; no end-user login UI |
-| Agent package fields | 🟡 | manifest/prompt/skills/references/evals/CODEOWNERS, purpose; propose/GitHub PR flow present; `flow.yaml` absent |
+| Agent package fields | ✅ | manifest/prompt/skills/references/evals/CODEOWNERS, purpose and optional `flow.yaml`; `flow.yaml` is in `package_digest`; flow validates step ids, agents, transitions, max_steps and rejects cycles |
 | Trace metadata, no message body | ✅ | spans + attrs; no raw card/phone in spans (e2e asserts) |
 | Encrypted content store | ✅ | platform-ops `/v1/content` AES-256-GCM (AAD=trace_id, key `PLATFORM_CONTENT_KEY` required); plaintext not stored; tests assert ciphertext |
 | Collector-side masking and error clustering | ✅ | platform-ops masks cards/phones/secrets at span and OTLP ingest; error spans aggregate into `/v1/error-clusters` by normalized message+span fingerprint; test |
@@ -77,6 +77,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | LangGraph / Copilot adapters | ✅ | gateway `MODEL_MODE=langgraph|copilot` → `LANGGRAPH_URL`/`COPILOT_URL` sidecar `/v1/complete` with the same planner protocol; missing URL 503, invalid reply 502; tested with fake sidecar |
 | Contracts §11 | ✅ | `run`, `approval`, `agent-package` schemas plus `CONTRACTS.md` mapping for task/run, approval, package, eval, trace, promotion and statuses; JSON keys stay English |
 | A2A state mapping | ✅ | `a2a_state` on task; `agent.peer_call` executes a child task with `parent_trace_id`/chain; parent `/trace` returns child spans |
+| Flow execution | ✅ | `flow.yaml` (`name`, `start`, `max_steps`, steps with `id/agent/input/on_success/on_failure`); platform-api `GET /v1/flows`, `POST /v1/flows/{name}/run`; sequential child tasks under a parent flow trace, `{{input}}`/`{{prev}}`/`{{steps.id}}` templates, `on_failure` branch, max_steps guard, cancel propagation, flow form + step spans in console; tests and e2e |
 | AgentTeam migration | ✅ | `import-agentteam` converter + `migrate-poll` idempotent inbox poller (sha256 ledger, bundles, failed rows) + `render_dashboard` escaped static HTML; CLI `--watch`; tests. Inbox is the adapter point (no real AgentTeam API in workspace) |
 | Signed eval evidence produced and verified | ✅ | docket-evalkit 0.1.4 (fixes extras-after-signing bug, records package_digest); attestation verified locally and by docket validate |
 | Publish to docket (agent, version, validate, promote) | ✅ | `POST /v1/agents/{agent}/publish`; verified against docket 0.10.2 with `EVAL_REQUIRE_ATTESTATION=true`; resolve `pilot` returns 1.0.0 |
@@ -95,12 +96,12 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
-  `pytest -q` was verified: 43 tests total (6+7+7+4+18+1). `platform-api` depends on the sibling
+  `pytest -q` was verified: 45 tests total (6+8+7+4+19+1). `platform-api` depends on the sibling
   `agent-catalog` package (`pip install -e ../agent-catalog`). `agent-catalog/contracts/` carries a
   copy of the package schema so its tests do not need a sibling checkout.
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`) and expects the six sibling repos under one workspace root.
-- Verified: 43 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
+- Verified: 45 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
   suspend→approve→resume, deny→`reddedildi`, trace endpoint, SQLite backup/restore drill); `eval_publish_demo.py` →
   `PUBLISH_OK` with `3/3` cases, signed evidence carrying `package_digest`, docket `state=candidate`, resolve version `1.0.0`;
   browser console lists tasks, renders 3 trace rows, opens the approval box, clicking Onayla moves
