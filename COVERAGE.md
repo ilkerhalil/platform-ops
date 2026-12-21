@@ -46,7 +46,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 
 | Criterion | Status | Evidence / gap |
 |---|---|---|
-| Two teams publish without platform help | ✅ | self-service `/draft` + `/propose` (local branch/commit or GitHub PR) + `/eval` (platform runs signed docket-evalkit against itself, no CLI) + `/publish`; `eval_publish_demo.py` now uses `/eval` and verifies the attestation (3/3) |
+| Two teams publish without platform help | ✅ | self-service `/draft` (`expected_digest` CAS) + `/propose` (throwaway `git worktree`, shared checkout untouched) + `/eval` (platform runs signed docket-evalkit against itself, no CLI) + `/publish`; `eval_publish_demo.py` uses `/eval` (3/3) |
 | One team cannot see another's data | ✅ | `PLATFORM_API_TOKENS` team claim; task list/get/cancel/approve scoped; team-scoped draft/propose; cross-team `request_no` → 409; tested |
 | Agents call each other as tools, one trace | ✅ | `agent.peer_call` → platform-api task with `parent_trace_id` + chain (cycle/depth guard); `claim-coordinator` calls `claim-triage`; parent trace returns child spans; e2e |
 | Backup restore drill | ✅ | `platform_ops.backup.drill`: SQLite online backup → tar.gz → restore → `integrity_check` + table row-count match; runs in e2e |
@@ -63,7 +63,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Webhook receiver | ✅ | HMAC `X-Hub-Signature-256`/`X-Signature`, `WEBHOOK_SECRET` required, delivery-id idempotency |
 | Team boundary and quota | ✅ | `PLATFORM_API_TOKENS`, `TEAM_QUOTAS`, `/v1/fleet`; tasks scoped |
 | Authoring editor | 🟡 | platform-api `/draft`, `/propose`, `/eval`, `/publish` work; console has no authoring UI yet |
-| Identity on behalf (`kimin_adina`) | 🟡 | recorded in task/run/trace; RFC 8693 exchange/verify endpoints implemented; no end-user login |
+| Identity on behalf (`kimin_adina`) | ✅ | recorded in task/run/trace; RFC 8693 exchange/verify; exchanged JWT accepted as API bearer with signature/exp/iss/aud/team checks, task scope + agent scope; caller recorded as `on_behalf` from claims; static service tokens still work; no end-user login UI |
 | Agent package fields | 🟡 | manifest/prompt/skills/references/evals/CODEOWNERS, purpose; propose/GitHub PR flow present; `flow.yaml` absent |
 | Trace metadata, no message body | ✅ | spans + attrs; no raw card/phone in spans (e2e asserts) |
 | Encrypted content store | ✅ | platform-ops `/v1/content` AES-256-GCM (AAD=trace_id, key `PLATFORM_CONTENT_KEY` required); plaintext not stored; tests assert ciphertext |
@@ -95,12 +95,12 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
-  `pytest -q` was verified: 37 tests total (6+7+7+3+13+1). `platform-api` depends on the sibling
+  `pytest -q` was verified: 39 tests total (6+7+7+3+15+1). `platform-api` depends on the sibling
   `agent-catalog` package (`pip install -e ../agent-catalog`). `agent-catalog/contracts/` carries a
   copy of the package schema so its tests do not need a sibling checkout.
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`) and expects the six sibling repos under one workspace root.
-- Verified: 37 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
+- Verified: 39 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
   suspend→approve→resume, deny→`reddedildi`, trace endpoint, SQLite backup/restore drill); `eval_publish_demo.py` →
   `PUBLISH_OK` with `3/3` cases, signed evidence carrying `package_digest`, docket `state=candidate`, resolve version `1.0.0`;
   browser console lists tasks, renders 3 trace rows, opens the approval box, clicking Onayla moves
