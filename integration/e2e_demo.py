@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""End-to-end stage-1 demo: console -> platform-api -> runtime -> gateway -> ops.
+
+Starts five local processes on 18400-18404 with throwaway SQLite files, runs two
+tasks (allowed read / denied write), checks trace, cost, masking and idempotency.
+Run with:  .venv/bin/python scripts/e2e_demo.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+
+def start(args: list[str], env: dict[str, str], log: Path) -> subprocess.Popen:
+    f = open(log, "w", encoding="utf-8")
+    return subprocess.Popen(args, cwd=str(ROOT), env=env, stdout=f, stderr=subprocess.STDOUT)
+
+
+def wait(url: str, timeout: float = 20.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if httpx.get(url, timeout=1.0).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"service did not become ready: {url}")
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="agent-platform-e2e-"))
+    py = sys.executable
+    base_env = {**os.environ}
+    base_env["PYTHONPATH"] = os.pathsep.join(
+        str(ROOT / d) for d in ["platform-ops", "agent-catalog", "agent-gateway", "agent-runtime", "platform-api"]
+    )
+    envs = {
+        "ops": {**base_env, "PLATFORM_OPS_DB": str(tmp / "ops.db")},
+        "gateway": {**base_env, "GATEWAY_DB": str(tmp / "gateway.db"), "MODEL_MODE": "stub"},
+        "runtime": {**base_env, "RUNTIME_DB": str(tmp / "runtime.db"), "GATEWAY_URL": "http://127.0.0.1:18402",
+                    "OPS_URL": "http://127.0.0.1:18404"},
+        "api": {**base_env, "PLATFORM_API_DB": str(tmp / "api.db"), "RUNTIME_URL": "http://127.0.0.1:18403",
+                "OPS_URL": "http://127.0.0.1:18404", "CATALOG_DIR": str(ROOT / "agent-catalog")},
+    }
+    procs: dict[str, subprocess.Popen] = {}
+    logs: dict[str, Path] = {}
+    try:
+        specs = [
+            ("ops", [py, "-m", "uvicorn", "platform_ops.app:app", "--host", "127.0.0.1", "--port", "18404", "--log-level", "warning"]),
+            ("gateway", [py, "-m", "uvicorn", "agent_gateway.app:app", "--host", "127.0.0.1", "--port", "18402", "--log-level", "warning"]),
+            ("runtime", [py, "-m", "uvicorn", "agent_runtime.app:app", "--host", "127.0.0.1", "--port", "18403", "--log-level", "warning"]),
+            ("api", [py, "-m", "uvicorn", "platform_api.app:app", "--host", "127.0.0.1", "--port", "18401", "--log-level", "warning"]),
+            ("console", [py, str(ROOT / "agent-console" / "serve.py"), "--port", "18400"]),
+        ]
+        for name, args in specs:
+            log = tmp / f"{name}.log"
+            logs[name] = log
+            procs[name] = start(args, envs.get(name, base_env), log)
+        for port in (18401, 18402, 18403, 18404):
+            wait(f"http://127.0.0.1:{port}/healthz")
+        wait("http://127.0.0.1:18400/", timeout=10)
+
+        api = "http://127.0.0.1:18401"
+
+        def run_task(request_no: str, text: str) -> dict:
+            res = httpx.post(f"{api}/v1/tasks", json={
+                "request_no": request_no, "agent": "claim-triage", "input": text,
+                "caller": {"type": "employee", "id": "ayse"}, "environment": "pilot",
+            }, timeout=10)
+            assert res.status_code in (200, 201), (res.status_code, res.text)
+            task = res.json()
+            for _ in range(150):
+                cur = httpx.get(f"{api}/v1/tasks/{task['task_id']}", timeout=5).json()
+                if cur["status"] in {"tamamlandi", "basarisiz", "durduruldu", "iptal_edildi", "onay_bekliyor"}:
+                    return cur
+                time.sleep(0.1)
+            raise AssertionError("task did not finish: " + json.dumps(cur, ensure_ascii=False))
+
+        # 1) allowed read: masked answer through the gateway
+        ok = run_task("demo-ekstre", "Kartımın ekstre borcu ne kadar?")
+        assert ok["status"] == "tamamlandi", ok
+        assert "12.450 TL" in (ok["result"] or "") and "28 Aralık" in (ok["result"] or ""), ok
+        assert "0000 0000 0000 4821" not in json.dumps(ok, ensure_ascii=False)
+        assert "0555 000 00 00" not in json.dumps(ok, ensure_ascii=False)
+        assert ok["cost_usd"] > 0, ok
+
+        # idempotency: same request_no returns same task, no second run
+        replay = httpx.post(f"{api}/v1/tasks", json={
+            "request_no": "demo-ekstre", "agent": "claim-triage", "input": "Kartımın ekstre borcu ne kadar?",
+            "caller": {"type": "employee", "id": "ayse"}, "environment": "pilot",
+        }, timeout=10)
+        assert replay.status_code == 200 and replay.json()["task_id"] == ok["task_id"]
+        assert replay.json()["replayed"] is True
+
+        # 2) disallowed write: rule 1 denies the tool; model answers it cannot
+        denied = run_task("demo-limit", "Kart limitimi 200.000 TL yap")
+        assert denied["status"] == "tamamlandi", denied
+        assert "yapamam" in (denied["result"] or "").lower(), denied
+        ops_run = httpx.get("http://127.0.0.1:18404/v1/runs/" + ok["trace_id"], timeout=5).json()
+        spans = ops_run["spans"]
+        names = [s["name"] for s in spans]
+        assert "model.complete" in names and "tool.card.ekstre_getir" in names and "agent.run" in names
+        assert not any("0000 0000 0000 4821" in json.dumps(s, ensure_ascii=False) for s in spans)
+        assert any(s["name"] == "tool.card.ekstre_getir" and s["attributes"].get("decision") == "allow" for s in spans)
+
+        denied_run = httpx.get("http://127.0.0.1:18404/v1/runs/" + denied["trace_id"], timeout=5).json()
+        denied_tool = next(s for s in denied_run["spans"] if s["name"] == "tool.card.limit_artir")
+        assert denied_tool["attributes"]["decision"] == "deny" and denied_tool["attributes"]["rule"] == "1"
+
+        console_html = httpx.get("http://127.0.0.1:18400/", timeout=5)
+        assert console_html.status_code == 200 and "Agent Console" in console_html.text
+
+        summary = {
+            "ok_task": {"trace_id": ok["trace_id"], "status": ok["status"], "result": ok["result"],
+                        "cost_usd": ok["cost_usd"], "span_count": len(spans)},
+            "denied_task": {"trace_id": denied["trace_id"], "status": denied["status"], "result": denied["result"],
+                            "gate_rule": denied_tool["attributes"]["rule"]},
+            "console": "http://127.0.0.1:18400/?api=http://127.0.0.1:18401",
+            "services": {k: p.pid for k, p in procs.items()},
+        }
+        print("E2E_OK " + json.dumps(summary, ensure_ascii=False))
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        print("E2E_FAILED:", type(exc).__name__, exc)
+        for name, log in logs.items():
+            if log.exists():
+                text = log.read_text(encoding="utf-8", errors="replace")[-1200:]
+                if text.strip():
+                    print(f"--- {name} log tail ---\n{text}")
+        return 1
+    finally:
+        for proc in procs.values():
+            proc.terminate()
+        for proc in procs.values():
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

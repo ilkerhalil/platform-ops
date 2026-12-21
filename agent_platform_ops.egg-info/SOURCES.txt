@@ -1,0 +1,10 @@
+README.md
+pyproject.toml
+agent_platform_ops.egg-info/PKG-INFO
+agent_platform_ops.egg-info/SOURCES.txt
+agent_platform_ops.egg-info/dependency_links.txt
+agent_platform_ops.egg-info/requires.txt
+agent_platform_ops.egg-info/top_level.txt
+platform_ops/__init__.py
+platform_ops/app.py
+tests/test_ops.py
