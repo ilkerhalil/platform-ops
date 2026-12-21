@@ -60,8 +60,8 @@ def wait_phase(name: str, wanted: str, timeout: float = 120) -> dict:
 def main() -> int:
     ensure_cluster()
 
-    ensure_image("aplat-runtime:local", ROOT / "agent-runtime")
-    ensure_image("aplat-gateway:local", ROOT / "agent-gateway")
+    ensure_image("aplat-runtime:local", ROOT / "agent-runtime", always=True)
+    ensure_image("aplat-gateway:local", ROOT / "agent-gateway", always=True)
     sh("docker", "build", "-q", "-f", str(K8S / "Dockerfile"), "-t", "aplat-operator:local", str(ROOT / "agent-runtime"))
     sh("kind", "load", "docker-image", "aplat-runtime:local", "aplat-gateway:local", "aplat-operator:local",
        "--name", CLUSTER)
@@ -90,34 +90,71 @@ def main() -> int:
             sc = container["securityContext"]
             assert sc.get("allowPrivilegeEscalation") is False and sc.get("readOnlyRootFilesystem") is True
             assert sc.get("runAsNonRoot") is True and sc.get("capabilities", {}).get("drop") == ["ALL"]
-        assert spec["volumes"][0]["emptyDir"] == {"medium": "Memory", "sizeLimit": "64Mi"}
         policies = json.loads(kubectl("-n", NAMESPACE, "get", "networkpolicy", "-o", "json").stdout)["items"]
         assert any(p["metadata"]["name"] == f"{name}-egress" for p in policies)
+        claim = spec["volumes"][0]["persistentVolumeClaim"]["claimName"]
+        pvc = json.loads(kubectl("-n", NAMESPACE, "get", "pvc", claim, "-o", "json").stdout)
+        assert pvc["status"]["phase"] == "Bound", pvc.get("status")
 
         health = kubectl("-n", NAMESPACE, "exec", pod, "-c", "runtime", "--", "python", "-c",
                          "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8403/healthz',timeout=3).status)").stdout.strip()
         assert health == "200"
-        inner = f"""
+        session = f"k8s-session-{name[-6:]}"
+
+        def runtime_run(trace_id: str, input_text: str) -> dict:
+            inner = f"""
 import json,time,urllib.request
 payload = {{
-  "trace_id": "{trace}", "agent": "claim-triage", "version": "1.0.0",
+  "trace_id": "{trace_id}", "agent": "claim-triage", "version": "1.0.0",
   "package_digest": "sha256:" + "a"*64,
   "manifest": {{"agent":"claim-triage","version":"1.0.0","risk_level":0,"model":"kurum-ici-llm@2026-09","tools":["card.ekstre_getir","kb.search"],"allowed_callers":["platform-api"]}},
   "prompt": "Kart ekstre sorguları için kısa ve net yanıt ver.",
-  "input": "Kartımın ekstre borcu ne kadar?", "environment": "pilot",
-  "user": {{"type":"employee","id":"ayse"}}, "chain":["claim-triage"]
+  "input": {json.dumps(input_text)}, "environment": "pilot",
+  "user": {{"type":"employee","id":"ayse"}}, "chain":["claim-triage"], "session_id": "{session}"
 }}
 req=urllib.request.Request("http://127.0.0.1:8403/v1/runs", data=json.dumps(payload).encode(), headers={{"Content-Type":"application/json"}}, method="POST")
 r=urllib.request.urlopen(req,timeout=10); assert r.status in (200,201,202), r.status
 for _ in range(100):
-    cur=json.loads(urllib.request.urlopen("http://127.0.0.1:8403/v1/runs/{trace}",timeout=5).read())
+    cur=json.loads(urllib.request.urlopen("http://127.0.0.1:8403/v1/runs/{trace_id}",timeout=5).read())
     if cur.get("status") != "calisiyor": break
     time.sleep(0.1)
 print(json.dumps(cur, ensure_ascii=False))
 """
-        ran = kubectl("-n", NAMESPACE, "exec", "-i", pod, "-c", "runtime", "--", "python", "-", input_text=inner)
-        final = json.loads(ran.stdout.strip().splitlines()[-1])
+            ran = kubectl("-n", NAMESPACE, "exec", "-i", pod, "-c", "runtime", "--", "python", "-", input_text=inner)
+            return json.loads(ran.stdout.strip().splitlines()[-1])
+
+        def runtime_session() -> dict:
+            code = ("import json,urllib.request;print(json.dumps(json.loads("
+                    f"urllib.request.urlopen('http://127.0.0.1:8403/v1/sessions/{session}',timeout=3).read())))")
+            out = kubectl("-n", NAMESPACE, "exec", pod, "-c", "runtime", "--", "python", "-c", code).stdout
+            return json.loads(out.strip().splitlines()[-1])
+
+        final = runtime_run(trace, "Kartımın ekstre borcu ne kadar?")
         assert final["status"] == "tamamlandi" and "12.450 TL" in (final.get("result") or ""), final
+        assert runtime_session()["agents"][0]["messages_count"] == 2
+
+        # Trigger a Pod recreate (generation change) and prove the session survives on the PVC.
+        old_uid = pod_json["metadata"]["uid"]
+        kubectl("-n", NAMESPACE, "patch", "agentsandbox", name, "--type=merge",
+                "-p", '{"spec":{"labels":{"memory":"recreate"}}}')
+        recreated = None
+        for _ in range(120):
+            res = kubectl("-n", NAMESPACE, "get", "pod", pod, "-o", "json", check=False)
+            if res.returncode == 0:
+                candidate = json.loads(res.stdout)
+                cstatus = candidate.get("status") or {}
+                ready = all(c.get("ready") for c in (cstatus.get("containerStatuses") or []))
+                if candidate["metadata"]["uid"] != old_uid and cstatus.get("phase") == "Running" and ready:
+                    recreated = candidate
+                    break
+            time.sleep(0.5)
+        if recreated is None:
+            raise RuntimeError("sandbox pod was not recreated after spec change")
+        wait_phase(name, "Ready")
+        final2 = runtime_run(f"{trace}_2", "Peki son ödeme tarihi?")
+        assert final2["status"] == "tamamlandi", final2
+        session_state = runtime_session()
+        assert session_state["agents"][0]["messages_count"] == 4, session_state
 
         # External egress must fail: deny-all-egress NetworkPolicy (kindnet enforces it).
         egress_ip = kubectl("-n", NAMESPACE, "exec", pod, "-c", "runtime", "--", "python", "-c",
@@ -135,9 +172,17 @@ print(json.dumps(cur, ensure_ascii=False))
             time.sleep(0.5)
         else:
             raise RuntimeError(f"ownerReference GC left pod {pod} behind")
+        for _ in range(60):
+            left_pvc = kubectl("-n", NAMESPACE, "get", "pvc", claim, check=False)
+            if left_pvc.returncode != 0:
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError(f"ownerReference GC left pvc {claim} behind")
         summary = {
             "cluster": f"kind-{CLUSTER}", "namespace": NAMESPACE, "pod": pod, "phase": status["phase"],
             "security": "restricted", "egress_blocked": True, "gc_deleted_pod": True,
+            "persistence": {"pvc": claim, "session": session, "messages_after_recreate": 4},
             "run": {"trace_id": final["trace_id"], "status": final["status"], "result": final["result"],
                     "steps": final.get("steps")},
         }

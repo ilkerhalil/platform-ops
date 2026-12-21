@@ -141,6 +141,17 @@ children and their spans.
 | döngü | — | rejected at load (`FlowError`), plus `flow_max_steps_exceeded` at runtime |
 | kuyruk | `QUEUE_CONCURRENCY` | in-process FIFO; default 6; `GET /v1/queue` → `concurrency, active, queued, tasks[{position}]`; `payload_json` persists queued payload |
 
+## Session / memory (agent-runtime)
+
+| Field / concept | Wire key | Notes |
+|---|---|---|
+| oturum kimliği | task/run `session_id` | optional on `POST /v1/tasks`, `POST /v1/flows/{name}/run`, runtime `POST /v1/runs`; passed to flow child tasks |
+| konuşma geçmişi | runtime `session` table | one transcript per `(session_id, agent)`; only final user/assistant text, last 20 messages; no system/tool payloads |
+| oturum API | `GET /v1/sessions/{id}` | `agents[{agent,messages_count,turns,updated_at}]` + `memory[]` |
+| mesajlar | `GET /v1/sessions/{id}/messages?agent=` | stored transcript |
+| bellek | `GET/PUT /v1/sessions/{id}/memory` | PUT `{agent,key,value}`; injected into system prompt as `## Session memory` on next run |
+| silme | `DELETE /v1/sessions/{id}`, `DELETE /v1/sessions/{id}/memory/{key}?agent=` | remove transcript+memory / one key |
+
 ## AgentSandbox (Kubernetes)
 
 | Field / concept | Wire key | Notes |

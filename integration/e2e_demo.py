@@ -77,11 +77,14 @@ def main() -> int:
 
         api = "http://127.0.0.1:18401"
 
-        def run_task(request_no: str, text: str) -> dict:
-            res = httpx.post(f"{api}/v1/tasks", json={
+        def run_task(request_no: str, text: str, session_id: str | None = None) -> dict:
+            payload = {
                 "request_no": request_no, "agent": "claim-triage", "input": text,
                 "caller": {"type": "employee", "id": "ayse"}, "environment": "pilot",
-            }, timeout=10)
+            }
+            if session_id:
+                payload["session_id"] = session_id
+            res = httpx.post(f"{api}/v1/tasks", json=payload, timeout=10)
             assert res.status_code in (200, 201), (res.status_code, res.text)
             task = res.json()
             for _ in range(150):
@@ -92,7 +95,7 @@ def main() -> int:
             raise AssertionError("task did not finish: " + json.dumps(cur, ensure_ascii=False))
 
         # 1) allowed read: masked answer through the gateway
-        ok = run_task("demo-ekstre", "Kartımın ekstre borcu ne kadar?")
+        ok = run_task("demo-ekstre", "Kartımın ekstre borcu ne kadar?", session_id="e2e-session")
         assert ok["status"] == "tamamlandi", ok
         assert "12.450 TL" in (ok["result"] or "") and "28 Aralık" in (ok["result"] or ""), ok
         assert "0000 0000 0000 4821" not in json.dumps(ok, ensure_ascii=False)
@@ -106,6 +109,17 @@ def main() -> int:
         }, timeout=10)
         assert replay.status_code == 200 and replay.json()["task_id"] == ok["task_id"]
         assert replay.json()["replayed"] is True
+
+        # 1b) session/memory persistence: second run in the same session sees prior turn; memory API
+        second = run_task("demo-ekstre-2", "Kartımın ekstre borcu ne kadar?", session_id="e2e-session")
+        assert second["status"] == "tamamlandi" and second["session_id"] == "e2e-session", second
+        session_state = httpx.get("http://127.0.0.1:18403/v1/sessions/e2e-session", timeout=5).json()
+        assert session_state["agents"][0]["messages_count"] == 4, session_state
+        put_mem = httpx.put("http://127.0.0.1:18403/v1/sessions/e2e-session/memory", json={
+            "agent": "claim-triage", "key": "ton", "value": "kısa"}, timeout=5)
+        assert put_mem.status_code == 200, put_mem.text
+        assert httpx.get("http://127.0.0.1:18403/v1/sessions/e2e-session/memory",
+                         params={"agent": "claim-triage"}, timeout=5).json()["memory"][0]["value"] == "kısa"
 
         # 2) disallowed write: rule 1 denies the tool; model answers it cannot
         denied = run_task("demo-limit", "Kart limitimi 200.000 TL yap")
@@ -252,6 +266,7 @@ def main() -> int:
                               "steps": [s["id"] + ":" + s["status"] for s in par_final["flow_steps"]],
                               "result": par_final["result"],
                               "children": len(par_trace["children"])},
+            "session": {"id": "e2e-session", "messages": 4, "memory_key": "ton"},
             "backup_restore": {"databases": backup["backup"]["databases"], "integrity": backup["restore"]["integrity"]},
             "live_eval": {"passed": live_report["passed"], "total": live_report["total"],
                           "success_rate": live_report["success_rate"]},

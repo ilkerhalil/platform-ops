@@ -77,6 +77,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | LangGraph / Copilot adapters | ✅ | gateway `MODEL_MODE=langgraph|copilot` → `LANGGRAPH_URL`/`COPILOT_URL` sidecar `/v1/complete` with the same planner protocol; missing URL 503, invalid reply 502; tested with fake sidecar |
 | Contracts §11 | ✅ | `run`, `approval`, `agent-package` schemas plus `CONTRACTS.md` mapping for task/run, approval, package, eval, trace, promotion and statuses; JSON keys stay English |
 | A2A state mapping | ✅ | `a2a_state` on task; `agent.peer_call` executes a child task with `parent_trace_id`/chain; parent `/trace` returns child spans |
+| Session / memory persistence | ✅ | runtime `session`+`memory` tables (`session_id` on run/task/flow); history and memory injected into the model; APIs `/v1/sessions/{id}`, `/messages`, `/memory`; only user/assistant text persisted (no tool payloads); approval resume keeps session; K8s `persistence` PVC (`<name>-data`) survives Pod recreation (`k8s_demo.py` asserts 4 messages after recreate); ephemeral `persistence.enabled:false` still available |
 | Kubernetes AgentSandbox operator | ✅ | `agent_runtime.k8s_operator` watches `AgentSandbox` CRs and creates a hardened runtime+gateway Pod + deny-all-egress NetworkPolicy (ownerReferences GC, TTL, generation recreate, status); kind drill `scripts/k8s_demo.py` → `K8S_OK` with run inside pod, egress blocked (DNS + direct IP), restricted securityContext, GC; unit tests for builders/reconcile |
 | Task queue | ✅ | in-process FIFO queue; `QUEUE_CONCURRENCY` (default 6, 1..32); queued tasks stay `sirada`; cancel removes a queued task before it starts; payload persisted in `payload_json` and `sirada` tasks requeued at startup; `GET /v1/queue` (team-scoped positions); console queue line; tests (FIFO, limit, cancel) |
 | Flow execution | ✅ | `flow.yaml` (`name`, `start`, `max_steps`, steps with `id/agent/input/on_success/on_failure` or `parallel: [{id,agent,input}]`); platform-api `GET /v1/flows`, `POST /v1/flows/{name}/run`; sequential child tasks or concurrent parallel branches under a parent flow trace, `{{input}}`/`{{prev}}`/`{{steps.id}}` templates, `on_failure` branch, max_steps guard (branches count), cancel propagation, flow form + step spans in console; tests and e2e (claim-flow 2 steps, claim-parallel-flow 2 branches + merge) |
@@ -98,17 +99,20 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
-  `pytest -q` was verified: 50 tests total (6+8+7+7+21+1). `platform-api` depends on the sibling
+  `pytest -q` was verified: 53 tests total (6+8+7+9+22+1). `platform-api` depends on the sibling
   `agent-catalog` package (`pip install -e ../agent-catalog`). `agent-catalog/contracts/` carries a
   copy of the package schema so its tests do not need a sibling checkout.
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`, `k8s_demo.py`) and expects the six sibling repos under one workspace root.
-- Verified: 50 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
+- Verified: 53 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
   suspend→approve→resume, deny→`reddedildi`, trace endpoint, SQLite backup/restore drill); `eval_publish_demo.py` →
   `PUBLISH_OK` with `3/3` cases, signed evidence carrying `package_digest`, docket `state=candidate`, resolve version `1.0.0`;
   `k8s_demo.py` → `K8S_OK` on kind (`aplat` cluster): AgentSandbox CR → hardened runtime+gateway Pod +
-  deny-all-egress NetworkPolicy, task run via `kubectl exec` returns `12.450 TL`, external egress
-  blocked, deleting the CR garbage-collects the Pod.
+  deny-all-egress NetworkPolicy + `-data` PVC, task run via `kubectl exec` returns `12.450 TL`,
+  external egress blocked, Pod recreated after spec change while the session retains 4 messages,
+  deleting the CR garbage-collects Pod and PVC.
+  `e2e_demo.py` also verifies `e2e-session` has 4 messages after a second task and stores memory via
+  `/v1/sessions/e2e-session/memory`.
   browser console lists tasks, renders 3 trace rows, opens the approval box, clicking Onayla moves
   the task to `tamamlandi`, zero console errors.
 - Local mode is a process boundary, not a security boundary; model/tools are deterministic stubs
