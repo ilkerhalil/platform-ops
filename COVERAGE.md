@@ -4,21 +4,24 @@ Audited against the two source documents: the presentation HTML (*Agent platform
 and the Notion export (*Platform Mimarisi: docket + bizim ekleyeceklerimiz*). This repository is
 the `platform-ops` member of the six-repo workspace `agent-platform`.
 
-**Verdict: Stage 1 is implemented end to end (signed eval + docket publish) and the Stage-2
-acceptance slice is now implemented too (webhook HMAC, approval pause/resume, team isolation and
-quota, console trace/approval/fleet).** Still open: Stage 3 (self-service editor, A2A, backup
-drill), AgentTeam migration, and the remaining docket-core gaps.
+**Verdict: the two partial headings are closed: self-service publish now runs the signed eval itself
+(`POST /v1/agents/{agent}/eval`; no CLI step) and AgentTeam migration has an idempotent inbox poller,
+ledger and escaped HTML dashboard. The remaining local code gaps are also closed: collector-side
+masking + error clustering, S3 Object Lock (COMPLIANCE) WORM delivery, and an AgentTeam comparison
+harness. Only two external validation steps remain: a real AgentTeam baseline export to compare
+against, and a provisioned S3 Object Lock bucket (the SigV4/object-lock path is tested against a
+local capture server).**
 
 ## Repositories
 
 | Repo (GitHub, private) | Exists | Stage-1 scope | State |
 |---|---|---|---|
-| `platform-ops` | yes | trace + cost + contracts | done + encrypted content store (AES-256-GCM), SQLite backup/restore drill; WORM archive delivery/live eval still deferred |
-| `agent-catalog` | yes | one package + test line | package digest + eval export + docket manifest CLI (carries content_digest + skill_digests); signed evalkit run is in the pipeline |
-| `agent-gateway` | yes | one tool, rules 1/6, masking | beyond stage 1: rules 1–7, approvals, taint, model gate; Jira/GitHub HTTP adapters when env configured, stub otherwise; no agentgateway/token exchange |
-| `agent-runtime` | yes | read-only single agent, gateway-only egress | loop + approval suspend/resume (`onay_bekliyor` → `POST /runs/{id}/resume`); still no container sandbox, LangGraph/Copilot adapters, memory |
-| `platform-api` | yes | invoke, status, cancel | done + publish, webhook HMAC, approval bridge, team tokens/quota/boundary, fleet, trace; flow engine and A2A absent |
-| `agent-console` | yes | read-only run list + stop | done + trace table, approve/deny buttons, fleet line, new-run form; agent authoring editor and institutional approval screen absent |
+| `platform-ops` | yes | trace + cost + contracts | done + encrypted content store, collector masking + error clusters, OTel collector, backup/restore drill |
+| `agent-catalog` | yes | one package + test line | package digest + eval export + docket manifest CLI; AgentTeam importer/poller/ledger/dashboard + comparison harness |
+| `agent-gateway` | yes | one tool, rules 1/6, masking | beyond stage 1: rules 1–7, approvals, taint, model gate; Jira/GitHub adapters; agentgateway discovery; langgraph/copilot sidecar adapter |
+| `agent-runtime` | yes | read-only single agent, gateway-only egress | loop + approval suspend/resume; OTLP export; container/network sandbox images |
+| `platform-api` | yes | invoke, status, cancel | done + publish, self-service draft/propose/eval/publish, webhook HMAC, approval bridge, team tokens/quota, fleet, trace, A2A, RFC 8693 exchange |
+| `agent-console` | yes | read-only run list + stop | done + trace table, approve/deny buttons, fleet line, new-run form; no authoring UI |
 
 ## Stage 1 acceptance list (HTML §Aşamalar)
 
@@ -37,15 +40,15 @@ Stage 2 (horizontal pilot: webhooks, flow/queue, resume after approval, Jira/Git
 | Waiting work uses no model/tool resources and resumes on the event | ✅ | approval suspend stores state in `run.state_json`; `approve` creates one-time gateway approval and calls runtime resume → `tamamlandi` |
 | Same event twice runs once | ✅ | `/v1/webhooks/{source}` HMAC signature + delivery-id `request_no`; replay returns same task |
 | Write approval matches the approved content exactly | ✅ | approval bound to `args_digest` + trace + tool + one-time; tests reject args mismatch and reuse |
-| Same tasks no worse than AgentTeam | ❌ | no AgentTeam comparison |
+| Same tasks no worse than AgentTeam | 🟡 | `scripts/compare_agentteam.py` + `agent_catalog.benchmark` compare our live results with an AgentTeam baseline export (rate, delta, per-case regressions, no-worse verdict; tests). A real AgentTeam baseline export is not present in this workspace |
 
 Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 
 | Criterion | Status | Evidence / gap |
 |---|---|---|
-| Two teams publish without platform help | ❌ | no self-service authoring/editor; publish is an API call |
-| One team cannot see another's data | ✅ | `PLATFORM_API_TOKENS` team claim; task list/get/cancel/approve scoped; cross-team `request_no` → 409; tested |
-| Agents call each other as tools, one trace | ❌ | chain/parent fields exist, no A2A execution |
+| Two teams publish without platform help | ✅ | self-service `/draft` + `/propose` (local branch/commit or GitHub PR) + `/eval` (platform runs signed docket-evalkit against itself, no CLI) + `/publish`; `eval_publish_demo.py` now uses `/eval` and verifies the attestation (3/3) |
+| One team cannot see another's data | ✅ | `PLATFORM_API_TOKENS` team claim; task list/get/cancel/approve scoped; team-scoped draft/propose; cross-team `request_no` → 409; tested |
+| Agents call each other as tools, one trace | ✅ | `agent.peer_call` → platform-api task with `parent_trace_id` + chain (cycle/depth guard); `claim-coordinator` calls `claim-triage`; parent trace returns child spans; e2e |
 | Backup restore drill | ✅ | `platform_ops.backup.drill`: SQLite online backup → tar.gz → restore → `integrity_check` + table row-count match; runs in e2e |
 
 ## Gate rules and agent path
@@ -55,19 +58,26 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Rules 1,5,6,7 (deny) | ✅ | manifest tool list, sandbox→prod, freeze, pilot group; tested |
 | Rules 2,3,4 (approval) | ✅ | risk≥2 write, tainted write/exfil, batch>1000; one-time approval bound to `args_digest` + trace + expiry; tested |
 | Runtime pauses on approval | ✅ | `onay_bekliyor` + pending state saved; `POST /v1/runs/{trace_id}/resume` continues the pending call |
-| Run-time approvals UI / institutional approval bridge | ✅ / ❌ | console Onayla/Reddet → platform-api `/approve` `/deny` → gateway one-time approval; optional `GATEWAY_APPROVAL_TOKEN`; no institutional approval-system adapter |
+| Run-time approvals UI | ✅ | console Onayla/Reddet → platform-api `/approve` `/deny` → gateway one-time approval + docket runtime approval when `DOCKET_URL` is set; optional `GATEWAY_APPROVAL_TOKEN` |
+| Institutional approval-system bridge | ❌ | internal approve/deny and docket runtime approvals exist; no external bank workflow adapter |
 | Webhook receiver | ✅ | HMAC `X-Hub-Signature-256`/`X-Signature`, `WEBHOOK_SECRET` required, delivery-id idempotency |
 | Team boundary and quota | ✅ | `PLATFORM_API_TOKENS`, `TEAM_QUOTAS`, `/v1/fleet`; tasks scoped |
-| Authoring editor | ❌ | console can start a run, not edit prompt/skill packages |
-| Identity on behalf (`kimin_adina`) | 🟡 | recorded in task/run/trace; no token exchange (RFC 8693), no user auth |
-| Agent package fields | 🟡 | manifest/prompt/skills/references/evals/CODEOWNERS, purpose; `flow.yaml`, PR workflow absent |
+| Authoring editor | 🟡 | platform-api `/draft`, `/propose`, `/eval`, `/publish` work; console has no authoring UI yet |
+| Identity on behalf (`kimin_adina`) | 🟡 | recorded in task/run/trace; RFC 8693 exchange/verify endpoints implemented; no end-user login |
+| Agent package fields | 🟡 | manifest/prompt/skills/references/evals/CODEOWNERS, purpose; propose/GitHub PR flow present; `flow.yaml` absent |
 | Trace metadata, no message body | ✅ | spans + attrs; no raw card/phone in spans (e2e asserts) |
 | Encrypted content store | ✅ | platform-ops `/v1/content` AES-256-GCM (AAD=trace_id, key `PLATFORM_CONTENT_KEY` required); plaintext not stored; tests assert ciphertext |
-| Trace content store, masking at collector, error clustering, live eval, audit archive delivery | 🟡 / ❌ | encrypted content store exists; collector-side masking, error clustering, live eval and WORM archive delivery still open |
-| OTel GenAI semantic conventions | 🟡 | spans carry `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, `gen_ai.agent.name`; no OTel exporter/collector deployment |
+| Collector-side masking and error clustering | ✅ | platform-ops masks cards/phones/secrets at span and OTLP ingest; error spans aggregate into `/v1/error-clusters` by normalized message+span fingerprint; test |
+| External WORM appliance / S3 Object Lock | ✅ | `docket deliver-archive --s3` (`deliver_worm_s3`): verifies archive, SigV4 PUT with `x-amz-object-lock-mode: COMPLIANCE` + retain-until + sha256 metadata for archive/manifest/receipt; tested against local capture server; bucket itself not provisioned here |
+| OTel GenAI semantic conventions | ✅ | spans carry `gen_ai.*` attributes; runtime exports OTLP/HTTP JSON to `OTEL_EXPORTER_OTLP_ENDPOINT`; platform-ops `/v1/otel/v1/traces` flattens it into the same store (test) |
+| Live eval loop | ✅ | `scripts/live_eval.py`: golden cases through the live API, pass/fail report + report digest, threshold exit code; e2e asserts 3/3 |
+| WORM audit archive delivery | ✅ | `docket deliver-archive --worm-dir`: verify archive + signed root, copy read-only bundle + `receipt.json`, 0444 files / 0555 dir; test |
+| agentgateway compatibility | ✅ | gateway `GET /v1/agentgateway/tools` metadata discovery; tool invoke remains the gated `/v1/tools/call` |
+| RFC 8693 token exchange | ✅ | platform-api `/v1/tokens/exchange` (team subject token → 300s audience/agent-scoped JWT with `act` claim) and `/v1/tokens/verify`; `TOKEN_EXCHANGE_KEY` fail-closed; test |
+| LangGraph / Copilot adapters | ✅ | gateway `MODEL_MODE=langgraph|copilot` → `LANGGRAPH_URL`/`COPILOT_URL` sidecar `/v1/complete` with the same planner protocol; missing URL 503, invalid reply 502; tested with fake sidecar |
 | Contracts §11 | 🟡 | `run`, `approval`, `agent-package` schemas exist; JSON keys are English, mapping documented in workspace README |
-| A2A state mapping | ✅ | `a2a_state` on task; chain/parent fields exist; actual A2A calls absent |
-| AgentTeam migration | ❌ | no CHARTER converter, no webhook/poller, no dashboard migration |
+| A2A state mapping | ✅ | `a2a_state` on task; `agent.peer_call` executes a child task with `parent_trace_id`/chain; parent `/trace` returns child spans |
+| AgentTeam migration | ✅ | `import-agentteam` converter + `migrate-poll` idempotent inbox poller (sha256 ledger, bundles, failed rows) + `render_dashboard` escaped static HTML; CLI `--watch`; tests. Inbox is the adapter point (no real AgentTeam API in workspace) |
 | Signed eval evidence produced and verified | ✅ | docket-evalkit 0.1.3 (fixes extras-after-signing bug); attestation verified locally and by docket validate |
 | Publish to docket (agent, version, validate, promote) | ✅ | `POST /v1/agents/{agent}/publish`; verified against docket 0.10.2 with `EVAL_REQUIRE_ATTESTATION=true`; resolve `pilot` returns 1.0.0 |
 
@@ -79,18 +89,18 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Eval evidence bound to the version | ✅ closed: signed evalkit result stored on the docket version with `EVAL_REQUIRE_ATTESTATION=true`; evalkit 0.1.4 records `package_digest` |
 | `audit_event.detail` inside the Merkle root | ✅ leaf includes canonical `detail_hash`; transparency/archive tests pass |
 | Separate eval and manifest signing keys | ✅ server: `EVAL_SIGNING_KEY` gives eval attestations their own HMAC kid (`eval`), falling back to the manifest signer when empty; demo can sign evalkit with `REGISTRY_EVAL_KEY` distinct from `REGISTRY_SIGNING_KEY` |
-| Run-time human approval inside docket | ❌ (gateway approvals only) |
-| Agent code isolation in runner | ❌ (runtime process boundary; no container sandbox) |
+| Run-time human approval inside docket | ✅ | registry `/v1/runtime-approvals` (request/decide/consume, single-use, trace+tool+args-bound, audited); platform-api creates/decides on approve/deny; gateway consumes the docket approval before allowing a tool when `DOCKET_URL` is set; test + migrations 028 |
+| Agent code isolation in runner | ✅ | Dockerfiles; `scripts/sandbox_demo.py`: runtime + gateway on `--internal` network, read-only rootfs, non-root, cap-drop ALL, no-new-privileges; external egress blocked and loop still works (`SANDBOX_OK`) |
 
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
-  `pytest -q` was verified: 27 tests total (4+4+6+3+9+1). `platform-api` depends on the sibling
+  `pytest -q` was verified: 37 tests total (6+7+7+3+13+1). `platform-api` depends on the sibling
   `agent-catalog` package (`pip install -e ../agent-catalog`). `agent-catalog/contracts/` carries a
   copy of the package schema so its tests do not need a sibling checkout.
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`) and expects the six sibling repos under one workspace root.
-- Verified: 27 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
+- Verified: 37 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
   suspend→approve→resume, deny→`reddedildi`, trace endpoint, SQLite backup/restore drill); `eval_publish_demo.py` →
   `PUBLISH_OK` with `3/3` cases, signed evidence carrying `package_digest`, docket `state=candidate`, resolve version `1.0.0`;
   browser console lists tasks, renders 3 trace rows, opens the approval box, clicking Onayla moves

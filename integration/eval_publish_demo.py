@@ -27,7 +27,6 @@ import httpx
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "agent-catalog"))
 
-from agent_catalog.evals import export_evals  # noqa: E402
 from agent_catalog.package import load_package  # noqa: E402
 
 AGENT = "claim-triage"
@@ -99,6 +98,7 @@ def main() -> int:
             **base_env, "PLATFORM_API_DB": str(tmp / "api.db"), "RUNTIME_URL": "http://127.0.0.1:18403",
             "OPS_URL": "http://127.0.0.1:18404", "GATEWAY_URL": "http://127.0.0.1:18402",
             "CATALOG_DIR": str(ROOT / "agent-catalog"),
+            "EVAL_SIGN_KEY": os.environ.get("EVAL_SIGN_KEY", "local-eval-key"),
         }
         if docket_url and docket_key:
             api_env.update({"DOCKET_URL": docket_url, "DOCKET_API_KEY": docket_key, "DOCKET_TENANT": TENANT, "DOCKET_ENV": "pilot"})
@@ -107,26 +107,15 @@ def main() -> int:
         _wait("http://127.0.0.1:18401/healthz")
 
         sign_key = os.environ.get("EVAL_SIGN_KEY", "local-eval-key")
-        export_path = tmp / "cases.jsonl"
-        result_path = tmp / "eval.json"
         pkg = load_package(ROOT / "agent-catalog" / "agents", AGENT)
-        export_evals(pkg, export_path)
-        cli = Path(py).parent / "docket-evalkit"
-        env = {**base_env, "REGISTRY_EVAL_KEY": sign_key, "PLATFORM_API_URL": "http://127.0.0.1:18401"}
-        run = subprocess.run(
-            [str(cli), "run", "--dataset", str(export_path), "--target", "agent_catalog.eval_target:run",
-            "--harness-version", "docket-evalkit-0.1.4", "--suite", SUITE, "--out", str(result_path),
-            "--package-digest", pkg["package_digest"],
-            "--sign-key-env", "REGISTRY_EVAL_KEY"],
-            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120,
-        )
-        print(run.stdout.strip())
-        if run.returncode != 0:
-            print(run.stderr.strip(), file=sys.stderr)
+        # Self-service eval: no CLI step; the platform runs docket-evalkit against itself and signs.
+        eval_res = httpx.post("http://127.0.0.1:18401/v1/agents/" + AGENT + "/eval", json={}, timeout=120)
+        if eval_res.status_code != 200:
+            print("eval endpoint failed:", eval_res.status_code, eval_res.text[:300], file=sys.stderr)
             return 1
+        evidence = eval_res.json()["eval_result"]
         from docket.eval_attestation import verify_attestation
         from docket.signers import HmacSigner
-        evidence = json.loads(result_path.read_text(encoding="utf-8"))
         verify_attestation(evidence, HmacSigner(sign_key), required=True)
         print(f"attestation verified · cases {evidence['total_cases']} · rate {evidence['success_rate']}")
         if float(evidence["success_rate"]) < 1.0:

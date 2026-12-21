@@ -7,7 +7,7 @@ from pathlib import Path
 import jsonschema
 from fastapi.testclient import TestClient
 
-from platform_ops.app import app
+from platform_ops.app import _connect, app
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -84,6 +84,50 @@ def test_backup_restore_drill(tmp_path):
     assert out["backup"]["databases"] == 1
     assert out["restore"]["integrity"] == "ok"
     assert out["restore"]["tables"]["sample.db"] == {"item": 2}
+
+
+def test_collector_masks_personal_data_and_clusters_errors(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    client.post("/v1/runs", json={"trace_id": "tkp_mask", "agent": "claim-triage", "version": "1.0.0",
+                                 "package_digest": "sha256:x", "environment": "pilot"})
+    spans = {"trace_id": "tkp_mask", "spans": [
+        {"span_id": "s1", "name": "tool.card.ekstre_getir", "kind": "tool", "start_ns": 1, "end_ns": 2,
+         "status": "error", "attributes": {"note": "kart 4821 1234 5678 9012, tel 0532 123 45 67",
+                                           "api_key": "should-not-leak", "error": "order 12345 failed",
+                                           "prompt_tokens": "10"}},
+        {"span_id": "s2", "name": "tool.card.ekstre_getir", "kind": "tool", "start_ns": 3, "end_ns": 4,
+         "status": "error", "attributes": {"error": "order 98765 failed"}},
+    ]}
+    assert client.post("/v1/traces/spans", json=spans).status_code == 202
+    con = _connect()
+    attrs = json.loads(con.execute("SELECT attributes_json FROM span WHERE trace_id='tkp_mask' AND span_id='s1'").fetchone()[0])
+    con.close()
+    assert "4821 1234 5678 9012" not in attrs["note"] and "9012" in attrs["note"]
+    assert "0532 123 45 67" not in attrs["note"] and "[PHONE]" in attrs["note"]
+    assert attrs["api_key"] == "[REDACTED]" and attrs["prompt_tokens"] == "10"
+    clusters = client.get("/v1/error-clusters").json()["clusters"]
+    assert len(clusters) == 1 and clusters[0]["count"] == 2 and clusters[0]["kind"] == "tool.card.ekstre_getir"
+
+
+def test_otlp_collector_flattens_genai_spans(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    body = {"resourceSpans": [{"scopeSpans": [{"spans": [{
+        "traceId": "tkp_otel_1", "spanId": "s1", "parentSpanId": "", "name": "model.complete",
+        "kind": 1, "startTimeUnixNano": "1000", "endTimeUnixNano": "3000",
+        "attributes": [
+            {"key": "aplat.trace_id", "value": {"stringValue": "tkp_otel_1"}},
+            {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+            {"key": "prompt_tokens", "value": {"stringValue": "100"}},
+            {"key": "completion_tokens", "value": {"stringValue": "50"}},
+        ],
+        "status": {"code": 1},
+    }]}]}]}
+    res = client.post("/v1/otel/v1/traces", json=body)
+    assert res.status_code == 202 and res.json() == {"accepted": 1, "traces": ["tkp_otel_1"]}
+    con = _connect()
+    row = con.execute("SELECT * FROM span WHERE trace_id='tkp_otel_1'").fetchone()
+    con.close()
+    assert row["kind"] == "model" and json.loads(row["attributes_json"])["gen_ai.operation.name"] == "chat"
 
 
 def test_content_store_encrypts_at_rest(tmp_path, monkeypatch):

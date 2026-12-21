@@ -49,9 +49,10 @@ def main() -> int:
     )
     envs = {
         "ops": {**base_env, "PLATFORM_OPS_DB": str(tmp / "ops.db")},
-        "gateway": {**base_env, "GATEWAY_DB": str(tmp / "gateway.db"), "MODEL_MODE": "stub"},
+        "gateway": {**base_env, "GATEWAY_DB": str(tmp / "gateway.db"), "MODEL_MODE": "stub",
+                    "PLATFORM_API_URL": "http://127.0.0.1:18401"},
         "runtime": {**base_env, "RUNTIME_DB": str(tmp / "runtime.db"), "GATEWAY_URL": "http://127.0.0.1:18402",
-                    "OPS_URL": "http://127.0.0.1:18404"},
+                    "OPS_URL": "http://127.0.0.1:18404", "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:18404/v1/otel"},
         "api": {**base_env, "PLATFORM_API_DB": str(tmp / "api.db"), "RUNTIME_URL": "http://127.0.0.1:18403",
                 "OPS_URL": "http://127.0.0.1:18404", "GATEWAY_URL": "http://127.0.0.1:18402",
                 "CATALOG_DIR": str(ROOT / "agent-catalog")},
@@ -159,6 +160,35 @@ def main() -> int:
         trace = httpx.get(f"{api}/v1/tasks/{ok['task_id']}/trace", timeout=5).json()
         assert trace["available"] and any(s["name"] == "agent.run" for s in trace["spans"])
 
+        # 5) A2A: coordinator calls claim-triage through agent.peer_call; parent trace lists child
+        a2a_task = httpx.post(f"{api}/v1/tasks", json={
+            "request_no": "demo-a2a", "agent": "claim-coordinator",
+            "input": "Ekstre borcunu uzmana danış", "caller": {"type": "employee", "id": "ayse"},
+            "environment": "pilot",
+        }, timeout=10).json()
+        for _ in range(200):
+            a2a_final = httpx.get(f"{api}/v1/tasks/{a2a_task['task_id']}", timeout=5).json()
+            if a2a_final["status"] == "tamamlandi":
+                break
+            time.sleep(0.1)
+        assert a2a_final["status"] == "tamamlandi", a2a_final
+        assert "Uzman yanıtı:" in (a2a_final["result"] or "") and "12.450 TL" in (a2a_final["result"] or ""), a2a_final
+        a2a_trace = httpx.get(f"{api}/v1/tasks/{a2a_task['task_id']}/trace", timeout=5).json()
+        assert len(a2a_trace.get("children") or []) == 1, a2a_trace
+        child = a2a_trace["children"][0]
+        assert child["agent"] == "claim-triage" and child["parent_trace_id"] == a2a_task["trace_id"]
+        assert child["chain"] == ["claim-coordinator", "claim-triage"]
+
+        # 6) live eval loop: golden cases through the live API, pass/fail report
+        live = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "live_eval.py"), "--api", api,
+             "--catalog", str(ROOT / "agent-catalog" / "agents"), "--agent", "claim-triage",
+             "--out", str(tmp / "live-eval.json")], capture_output=True, text=True, timeout=60,
+        )
+        assert live.returncode == 0 and live.stdout.startswith("LIVE_EVAL OK"), live.stdout + live.stderr
+        live_report = json.loads((tmp / "live-eval.json").read_text(encoding="utf-8"))
+        assert live_report["passed"] == 3 and live_report["total"] == 3
+
         sys.path.insert(0, str(ROOT / "platform-ops"))
         from platform_ops.backup import drill as backup_drill
         backup = backup_drill(tmp, tmp / "backup-drill")
@@ -174,7 +204,11 @@ def main() -> int:
             "approval": {"trace_id": final["trace_id"], "status": final["status"], "result": final["result"]},
             "deny": {"trace_id": rejected.json()["trace_id"], "status": rejected.json()["status"]},
             "trace": {"spans": len(trace["spans"]), "cost_usd": trace.get("cost_usd")},
+            "a2a": {"trace_id": a2a_final["trace_id"], "result": a2a_final["result"],
+                    "child_trace_id": child["trace_id"], "chain": child["chain"]},
             "backup_restore": {"databases": backup["backup"]["databases"], "integrity": backup["restore"]["integrity"]},
+            "live_eval": {"passed": live_report["passed"], "total": live_report["total"],
+                          "success_rate": live_report["success_rate"]},
             "console": "http://127.0.0.1:18400/?api=http://127.0.0.1:18401",
             "services": {k: p.pid for k, p in procs.items()},
         }
