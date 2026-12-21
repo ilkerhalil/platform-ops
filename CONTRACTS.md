@@ -141,6 +141,16 @@ children and their spans.
 | döngü | — | rejected at load (`FlowError`), plus `flow_max_steps_exceeded` at runtime |
 | kuyruk | `QUEUE_CONCURRENCY` | in-process FIFO; default 6; `GET /v1/queue` → `concurrency, active, queued, tasks[{position}]`; `payload_json` persists queued payload |
 
+## AgentSandbox (Kubernetes)
+
+| Field / concept | Wire key | Notes |
+|---|---|---|
+| sandbox isteği | `AgentSandbox.spec.agent` | required; other spec fields: `traceId`, `image`, `gatewayImage`, `modelMode`, `modelBaseUrl`, `opsUrl`, `otelEndpoint`, `platformApiUrl`, `ttlSeconds`, `labels` |
+| durum | `status.phase` | `Pending`, `Starting`, `Ready`, `Failed`, `Succeeded`; also `podName`, `podIP`, `observedGeneration`, `message` |
+| pod | `<name>-sandbox` Pod | runtime + gateway sidecar, localhost gateway, read-only rootfs, non-root, cap-drop ALL, no SA token |
+| ağ | `<name>-egress` NetworkPolicy | egress deny-all (no egress rule); loopback works |
+| yaşam döngüsü | ownerReferences | deleting CR GCs Pod + NetworkPolicy; `ttlSeconds` deletes CR; generation changes recreate Pod |
+
 ## Promotion approval (human gate)
 
 `POST /v1/agents/{agent}/publish` with `promote: true` does not touch docket; it creates a
