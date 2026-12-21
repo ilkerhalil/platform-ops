@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import jsonschema
@@ -67,3 +68,38 @@ def test_cost_groups_by_agent(tmp_path, monkeypatch):
     jsonschema.validate({"approval_id": "apr_1", "trace_id": "tkp_1", "tool": "email.send",
                          "args_digest": "sha256:" + "c" * 64, "approved_by": "ayse",
                          "single_use": True, "expires_at": "2026-12-21T10:15:00+00:00"}, schema)
+
+
+def test_backup_restore_drill(tmp_path):
+    from platform_ops.backup import drill
+    import sqlite3 as _sqlite3
+    src = tmp_path / "data"
+    src.mkdir()
+    con = _sqlite3.connect(src / "sample.db")
+    con.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, body TEXT)")
+    con.execute("INSERT INTO item (body) VALUES ('a'), ('b')")
+    con.commit()
+    con.close()
+    out = drill(src, tmp_path / "work")
+    assert out["backup"]["databases"] == 1
+    assert out["restore"]["integrity"] == "ok"
+    assert out["restore"]["tables"]["sample.db"] == {"item": 2}
+
+
+def test_content_store_encrypts_at_rest(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    monkeypatch.delenv("PLATFORM_CONTENT_KEY", raising=False)
+    assert client.post("/v1/content", json={"trace_id": "tkp_1", "role": "user", "content": "gizli"}).status_code == 503
+    import base64, os as _os
+    key = base64.b64encode(_os.urandom(32)).decode()
+    monkeypatch.setenv("PLATFORM_CONTENT_KEY", key)
+    res = client.post("/v1/content", json={"trace_id": "tkp_1", "role": "user", "content": "kart 4821 ekstre"})
+    assert res.status_code == 201
+    cid = res.json()["content_id"]
+    con = sqlite3.connect(str(tmp_path / "ops.db"))
+    raw = con.execute("SELECT ciphertext, nonce FROM content WHERE content_id=?", (cid,)).fetchone()
+    con.close()
+    assert b"4821" not in bytes(raw[0]) and len(raw[0]) > 10  # plaintext is not stored
+    out = client.get(f"/v1/content/{cid}").json()
+    assert out["content"] == "kart 4821 ekstre" and out["sha256"].startswith("sha256:")
+    assert client.get("/v1/content/cnt_missing").status_code == 404

@@ -115,8 +115,9 @@ def main() -> int:
         env = {**base_env, "REGISTRY_EVAL_KEY": sign_key, "PLATFORM_API_URL": "http://127.0.0.1:18401"}
         run = subprocess.run(
             [str(cli), "run", "--dataset", str(export_path), "--target", "agent_catalog.eval_target:run",
-             "--harness-version", "docket-evalkit-0.1.3", "--suite", SUITE, "--out", str(result_path),
-             "--sign-key-env", "REGISTRY_EVAL_KEY"],
+            "--harness-version", "docket-evalkit-0.1.4", "--suite", SUITE, "--out", str(result_path),
+            "--package-digest", pkg["package_digest"],
+            "--sign-key-env", "REGISTRY_EVAL_KEY"],
             cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=120,
         )
         print(run.stdout.strip())

@@ -13,9 +13,9 @@ drill), AgentTeam migration, and the remaining docket-core gaps.
 
 | Repo (GitHub, private) | Exists | Stage-1 scope | State |
 |---|---|---|---|
-| `platform-ops` | yes | trace + cost + contracts | done (content store/eval/archive deferred) |
-| `agent-catalog` | yes | one package + test line | package digest + eval export + docket manifest CLI; signed evalkit run is in the pipeline |
-| `agent-gateway` | yes | one tool, rules 1/6, masking | beyond stage 1: rules 1–7, approvals, taint, model gate; no agentgateway/token exchange/Jira-GitHub |
+| `platform-ops` | yes | trace + cost + contracts | done + encrypted content store (AES-256-GCM), SQLite backup/restore drill; WORM archive delivery/live eval still deferred |
+| `agent-catalog` | yes | one package + test line | package digest + eval export + docket manifest CLI (carries content_digest + skill_digests); signed evalkit run is in the pipeline |
+| `agent-gateway` | yes | one tool, rules 1/6, masking | beyond stage 1: rules 1–7, approvals, taint, model gate; Jira/GitHub HTTP adapters when env configured, stub otherwise; no agentgateway/token exchange |
 | `agent-runtime` | yes | read-only single agent, gateway-only egress | loop + approval suspend/resume (`onay_bekliyor` → `POST /runs/{id}/resume`); still no container sandbox, LangGraph/Copilot adapters, memory |
 | `platform-api` | yes | invoke, status, cancel | done + publish, webhook HMAC, approval bridge, team tokens/quota/boundary, fleet, trace; flow engine and A2A absent |
 | `agent-console` | yes | read-only run list + stop | done + trace table, approve/deny buttons, fleet line, new-run form; agent authoring editor and institutional approval screen absent |
@@ -46,7 +46,7 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Two teams publish without platform help | ❌ | no self-service authoring/editor; publish is an API call |
 | One team cannot see another's data | ✅ | `PLATFORM_API_TOKENS` team claim; task list/get/cancel/approve scoped; cross-team `request_no` → 409; tested |
 | Agents call each other as tools, one trace | ❌ | chain/parent fields exist, no A2A execution |
-| Backup restore drill | ❌ | not implemented |
+| Backup restore drill | ✅ | `platform_ops.backup.drill`: SQLite online backup → tar.gz → restore → `integrity_check` + table row-count match; runs in e2e |
 
 ## Gate rules and agent path
 
@@ -62,8 +62,9 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 | Identity on behalf (`kimin_adina`) | 🟡 | recorded in task/run/trace; no token exchange (RFC 8693), no user auth |
 | Agent package fields | 🟡 | manifest/prompt/skills/references/evals/CODEOWNERS, purpose; `flow.yaml`, PR workflow absent |
 | Trace metadata, no message body | ✅ | spans + attrs; no raw card/phone in spans (e2e asserts) |
-| Trace content store, masking at collector, error clustering, live eval, audit archive delivery | ❌ | stage 2/3 |
-| OTel GenAI semantic conventions | ❌ | custom span names `agent.run`, `model.complete`, `tool.*` |
+| Encrypted content store | ✅ | platform-ops `/v1/content` AES-256-GCM (AAD=trace_id, key `PLATFORM_CONTENT_KEY` required); plaintext not stored; tests assert ciphertext |
+| Trace content store, masking at collector, error clustering, live eval, audit archive delivery | 🟡 / ❌ | encrypted content store exists; collector-side masking, error clustering, live eval and WORM archive delivery still open |
+| OTel GenAI semantic conventions | 🟡 | spans carry `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, `gen_ai.agent.name`; no OTel exporter/collector deployment |
 | Contracts §11 | 🟡 | `run`, `approval`, `agent-package` schemas exist; JSON keys are English, mapping documented in workspace README |
 | A2A state mapping | ✅ | `a2a_state` on task; chain/parent fields exist; actual A2A calls absent |
 | AgentTeam migration | ❌ | no CHARTER converter, no webhook/poller, no dashboard migration |
@@ -74,9 +75,9 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 
 | Gap | Status |
 |---|---|
-| Prompt/skill content digest in docket registry | ❌ (platform `package_digest` carried per run; not checked by docket) |
-| Eval evidence bound to the version | ✅ closed: signed evalkit result stored on the docket version with `EVAL_REQUIRE_ATTESTATION=true` |
-| `audit_event.detail` inside the Merkle root | ❌ |
+| Prompt/skill content digest in docket registry | ✅ manifest `content_digest` + `skill_digests`; validate refuses eval evidence whose signed `package_digest` differs (`eval_content_mismatch`) |
+| Eval evidence bound to the version | ✅ closed: signed evalkit result stored on the docket version with `EVAL_REQUIRE_ATTESTATION=true`; evalkit 0.1.4 records `package_digest` |
+| `audit_event.detail` inside the Merkle root | ✅ leaf includes canonical `detail_hash`; transparency/archive tests pass |
 | Separate eval and manifest signing keys | ✅ server: `EVAL_SIGNING_KEY` gives eval attestations their own HMAC kid (`eval`), falling back to the manifest signer when empty; demo can sign evalkit with `REGISTRY_EVAL_KEY` distinct from `REGISTRY_SIGNING_KEY` |
 | Run-time human approval inside docket | ❌ (gateway approvals only) |
 | Agent code isolation in runner | ❌ (runtime process boundary; no container sandbox) |
@@ -84,14 +85,14 @@ Stage 3 (teams: team boundary, quotas, A2A as tools, fleet, backup drill):
 ## Packaging / run notes
 
 - Each repo now has its own `pyproject.toml`; fresh-venv editable install of all six and per-repo
-  `pytest -q` was verified: 25 tests total (2+4+6+3+9+1). `platform-api` depends on the sibling
+  `pytest -q` was verified: 27 tests total (4+4+6+3+9+1). `platform-api` depends on the sibling
   `agent-catalog` package (`pip install -e ../agent-catalog`). `agent-catalog/contracts/` carries a
   copy of the package schema so its tests do not need a sibling checkout.
 - Workspace orchestration is in `platform-ops/integration/` (`e2e_demo.py`, `run_local.py`,
   `eval_publish_demo.py`) and expects the six sibling repos under one workspace root.
-- Verified: 25 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
-  suspend→approve→resume, deny→`reddedildi`, trace endpoint); `eval_publish_demo.py` →
-  `PUBLISH_OK` with `3/3` cases, signed evidence, docket `state=candidate`, resolve version `1.0.0`;
+- Verified: 27 pytest tests pass; `e2e_demo.py` → `E2E_OK` (masked read, rule 1 deny, approval
+  suspend→approve→resume, deny→`reddedildi`, trace endpoint, SQLite backup/restore drill); `eval_publish_demo.py` →
+  `PUBLISH_OK` with `3/3` cases, signed evidence carrying `package_digest`, docket `state=candidate`, resolve version `1.0.0`;
   browser console lists tasks, renders 3 trace rows, opens the approval box, clicking Onayla moves
   the task to `tamamlandi`, zero console errors.
 - Local mode is a process boundary, not a security boundary; model/tools are deterministic stubs

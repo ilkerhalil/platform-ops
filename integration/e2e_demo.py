@@ -159,6 +159,10 @@ def main() -> int:
         trace = httpx.get(f"{api}/v1/tasks/{ok['task_id']}/trace", timeout=5).json()
         assert trace["available"] and any(s["name"] == "agent.run" for s in trace["spans"])
 
+        sys.path.insert(0, str(ROOT / "platform-ops"))
+        from platform_ops.backup import drill as backup_drill
+        backup = backup_drill(tmp, tmp / "backup-drill")
+
         console_html = httpx.get("http://127.0.0.1:18400/", timeout=5)
         assert console_html.status_code == 200 and "Agent Console" in console_html.text
 
@@ -170,6 +174,7 @@ def main() -> int:
             "approval": {"trace_id": final["trace_id"], "status": final["status"], "result": final["result"]},
             "deny": {"trace_id": rejected.json()["trace_id"], "status": rejected.json()["status"]},
             "trace": {"spans": len(trace["spans"]), "cost_usd": trace.get("cost_usd")},
+            "backup_restore": {"databases": backup["backup"]["databases"], "integrity": backup["restore"]["integrity"]},
             "console": "http://127.0.0.1:18400/?api=http://127.0.0.1:18401",
             "services": {k: p.pid for k, p in procs.items()},
         }

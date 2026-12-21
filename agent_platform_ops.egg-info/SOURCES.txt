@@ -7,4 +7,5 @@ agent_platform_ops.egg-info/requires.txt
 agent_platform_ops.egg-info/top_level.txt
 platform_ops/__init__.py
 platform_ops/app.py
+platform_ops/backup.py
 tests/test_ops.py

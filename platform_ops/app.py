@@ -7,11 +7,17 @@ the architecture note.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import secrets
 import sqlite3
 import time
+import uuid
 from typing import Any
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -54,9 +60,37 @@ def _connect() -> sqlite3.Connection:
             attributes_json TEXT NOT NULL DEFAULT '{}',
             PRIMARY KEY (trace_id, span_id)
         );
+        CREATE TABLE IF NOT EXISTS content (
+            content_id TEXT PRIMARY KEY,
+            trace_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            ciphertext BLOB NOT NULL,
+            nonce BLOB NOT NULL,
+            sha256 TEXT NOT NULL,
+            created_at REAL NOT NULL
+        );
         """
     )
     return con
+
+
+def _content_key() -> bytes:
+    raw = os.environ.get("PLATFORM_CONTENT_KEY", "")
+    if not raw:
+        raise HTTPException(status_code=503, detail={"error": "content_store_not_configured"})
+    try:
+        key = base64.b64decode(raw)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail={"error": "content_key_invalid"}) from exc
+    if len(key) != 32:
+        raise HTTPException(status_code=503, detail={"error": "content_key_must_be_32_bytes_base64"})
+    return key
+
+
+class ContentIn(BaseModel):
+    trace_id: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    content: str
 
 
 class RunIn(BaseModel):
@@ -268,6 +302,43 @@ def add_spans(body: SpansIn) -> dict[str, Any]:
             )
         con.commit()
         return {"accepted": len(body.spans), "run_registered": existing is not None}
+    finally:
+        con.close()
+
+
+@app.post("/v1/content", status_code=201)
+def store_content(body: ContentIn) -> dict[str, Any]:
+    """Encrypted message store: plaintext never lands in SQLite (AES-256-GCM, AAD=trace_id)."""
+    key = _content_key()
+    nonce = secrets.token_bytes(12)
+    ciphertext = AESGCM(key).encrypt(nonce, body.content.encode("utf-8"), body.trace_id.encode("utf-8"))
+    digest = "sha256:" + hashlib.sha256(body.content.encode("utf-8")).hexdigest()
+    content_id = "cnt_" + uuid.uuid4().hex[:16]
+    con = _connect()
+    try:
+        con.execute(
+            "INSERT INTO content (content_id,trace_id,role,ciphertext,nonce,sha256,created_at) VALUES (?,?,?,?,?,?,?)",
+            (content_id, body.trace_id, body.role, ciphertext, nonce, digest, time.time()),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return {"content_id": content_id, "trace_id": body.trace_id, "role": body.role, "sha256": digest}
+
+
+@app.get("/v1/content/{content_id}")
+def read_content(content_id: str) -> dict[str, Any]:
+    key = _content_key()
+    con = _connect()
+    try:
+        row = con.execute("SELECT * FROM content WHERE content_id=?", (content_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail={"error": "content_not_found"})
+        try:
+            text = AESGCM(key).decrypt(bytes(row["nonce"]), bytes(row["ciphertext"]), row["trace_id"].encode("utf-8")).decode("utf-8")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail={"error": "content_decrypt_failed"}) from exc
+        return {"content_id": content_id, "trace_id": row["trace_id"], "role": row["role"], "content": text, "sha256": row["sha256"]}
     finally:
         con.close()
 
