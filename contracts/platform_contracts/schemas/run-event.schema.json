@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.local/contracts/run-event.schema.json",
+  "title": "RunEvent",
+  "description": "Append-only run event. Carries summaries and references, never message content.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "seq",
+    "type",
+    "ts",
+    "data"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^run_[0-9a-f]{32}$"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "status",
+        "step_started",
+        "step_finished",
+        "message_delta",
+        "approval_required",
+        "result"
+      ]
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false
+}

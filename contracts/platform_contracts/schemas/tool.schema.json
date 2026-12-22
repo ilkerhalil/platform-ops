@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.local/contracts/tool.schema.json",
+  "title": "Tool",
+  "description": "tools/<tool>.yaml in agent-catalog. The gateway reads it; a tool without this file is closed.",
+  "type": "object",
+  "required": [
+    "name",
+    "description",
+    "kind",
+    "data_class",
+    "required_scopes",
+    "untrusted_output",
+    "reversible",
+    "response_fields",
+    "input_schema"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "read",
+        "write",
+        "egress"
+      ]
+    },
+    "data_class": {
+      "type": "string",
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "personal"
+      ]
+    },
+    "required_scopes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "untrusted_output": {
+      "type": "boolean",
+      "description": "True when the result contains external text. Taints the run."
+    },
+    "reversible": {
+      "type": "boolean"
+    },
+    "response_fields": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "batch_field": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Input field that holds the record count or the record list."
+    },
+    "summary_template": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Approval text, e.g. '{amount} TL, {count} taksit'. Required for write and egress."
+    },
+    "max_response_chars": {
+      "type": "integer",
+      "minimum": 100,
+      "default": 20000
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 300,
+      "default": 30
+    },
+    "input_schema": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "write",
+              "egress"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "summary_template"
+        ],
+        "properties": {
+          "summary_template": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ]
+}

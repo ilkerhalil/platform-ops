@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.local/contracts/run-token.schema.json",
+  "title": "RunToken",
+  "description": "Claims of the ES256 JWT signed by platform-api for one run.",
+  "type": "object",
+  "required": [
+    "iss",
+    "aud",
+    "sub",
+    "subject_type",
+    "tenant",
+    "agent",
+    "version",
+    "env",
+    "run_id",
+    "chain",
+    "iat",
+    "exp",
+    "jti"
+  ],
+  "properties": {
+    "iss": {
+      "const": "platform-api"
+    },
+    "aud": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "agent-gateway",
+          "platform-api"
+        ]
+      },
+      "minItems": 1
+    },
+    "sub": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Same pseudonym as run.subject_hash."
+    },
+    "subject_type": {
+      "type": "string",
+      "enum": [
+        "customer",
+        "employee",
+        "system"
+      ],
+      "description": "Same values as docket."
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "agent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "env": {
+      "type": "string",
+      "enum": [
+        "sandbox",
+        "test",
+        "pilot",
+        "prod"
+      ]
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^run_[0-9a-f]{32}$"
+    },
+    "chain": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{1,62}$"
+      },
+      "minItems": 1
+    },
+    "pilot_group": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "iat": {
+      "type": "integer"
+    },
+    "exp": {
+      "type": "integer"
+    },
+    "jti": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false
+}

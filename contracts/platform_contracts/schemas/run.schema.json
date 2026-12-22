@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.local/contracts/run.schema.json",
+  "title": "Run",
+  "description": "One agent run. status is the only lifecycle field; see transitions.json.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "tenant",
+    "agent",
+    "version",
+    "package_digest",
+    "env",
+    "status",
+    "subject_type",
+    "subject_hash",
+    "trigger",
+    "chain",
+    "trace_id",
+    "created_at"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^run_[0-9a-f]{32}$"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "agent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "package_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "env": {
+      "type": "string",
+      "enum": [
+        "sandbox",
+        "test",
+        "pilot",
+        "prod"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "running",
+        "waiting_approval",
+        "waiting_input",
+        "completed",
+        "handed_off",
+        "cancelled",
+        "frozen",
+        "rejected",
+        "failed"
+      ]
+    },
+    "subject_type": {
+      "type": "string",
+      "enum": [
+        "customer",
+        "employee",
+        "system"
+      ],
+      "description": "Same values as docket."
+    },
+    "subject_hash": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Pseudonym. The real identity never leaves platform-api."
+    },
+    "trigger": {
+      "type": "string",
+      "enum": [
+        "api",
+        "webhook",
+        "flow",
+        "agent",
+        "schedule"
+      ]
+    },
+    "parent_run_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^run_[0-9a-f]{32}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "chain": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{1,62}$"
+      },
+      "minItems": 1
+    },
+    "trace_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "pilot_group": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "cost_usd": {
+      "type": "number",
+      "minimum": 0,
+      "default": 0
+    },
+    "result": {
+      "default": null,
+      "description": "Agent output. Any JSON value."
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "started_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "finished_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "additionalProperties": false
+}

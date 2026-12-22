@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "platform-contracts"
+version = "0.1.0"
+description = "Shared contracts of the agent platform: JSON Schemas, generated types and the few helpers every service must agree on"
+requires-python = ">=3.12"
+dependencies = ["pydantic>=2.7", "jsonschema>=4.21", "rfc8785>=0.1.4"]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "ruff>=0.7", "mypy>=1.13", "types-jsonschema", "datamodel-code-generator>=0.26"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["platform_contracts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["platform_contracts/models"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+strict = true
+packages = ["platform_contracts"]

@@ -1,209 +1,120 @@
-# Contracts — note §11 field mapping
+# Platform contracts
 
-The architecture note (§11 Sözleşmeler) names fields in Turkish. The running services use
-**English JSON keys** everywhere; this file is the authoritative mapping between the note and
-the wire format. Schemas for the core records live in `platform-ops/contracts/`:
-`run.schema.json`, `approval.schema.json`, `agent-package.schema.json`.
+The task list ("Yapılacak işler") decides what is built. This file and `contracts/` decide how the
+repos fit together. Change either only through a PR to this repo.
 
-Clients send the English keys. The Turkish names are documentation aliases only; the API does
-not accept them as input.
+`contracts/` is an installable package, `platform-contracts` (Python) and `contracts/typescript`:
+JSON Schemas, generated types, `args_digest`, `check_transition`, `validate_span`, `mask_value`.
+Do not copy any of these into another repo.
 
-## Task / run record
+## Path of one run
 
-| Note (§11, Turkish) | Wire key | Notes |
+```
+caller -> platform-api -> (Procrastinate) worker -> runtime-controller -> box
+box -> agentgateway -> /mcp        tools        (run_token + x-agent-grant, policy-service decides)
+                    -> /registry   docket       (gateway adds the docket key)
+                    -> /platform   platform-api (run_token)
+                    -> /packages   package store
+box -> LiteLLM -> vLLM                          (per-run key)
+box, gateway, LiteLLM, platform-api -> OTel Collector -> Langfuse
+```
+
+The box may reach only agentgateway, LiteLLM, the Collector and DNS.
+
+| Service | Repo | Port |
 |---|---|---|
-| `takip_no` | `trace_id` (also `task_id` for stage 1) | `tkp_<12 hex>`; one id spans task, runtime run and trace |
-| `ust_takip_no` | `parent_trace_id` | set on `agent.peer_call` child tasks |
-| `istek_no` | `request_id` (task API: `request_no`) | idempotency key for `POST /v1/tasks` |
-| `ajan` / `surum` | `agent` / `version` | package `semver` |
-| `ortam` | `environment` | `sandbox`, `test`, `pilot`, `prod`; `test` skips docket resolve |
-| `kimin_adina` | `caller` (= `on_behalf`) | `{type, id, act?, agent?}`; JWT bearer records `type=on_behalf` |
-| `zincir` | `chain` | ordered agent list; cycle or length ≥4 rejected |
-| `durum` | `status` | see status table |
-| `maliyet` | `cost_usd` | summed from model spans |
-| `adim` | `steps` | model+tool iterations |
-| `sonuc` / `hata` | `result` / `error` | terminal outcome |
-| `onay` | `approval` | pending approval payload when `onay_bekliyor` |
-| `paket_ozeti` | `package_digest` | sha256 over manifest + prompt + skills + references + optional `flow.yaml` |
-| `eval_ozeti` | `evals_digest` | sha256 over `evals/`; changes separately from package content |
-| `pilot_grubu` | `pilot_group` | required when manifest has `pilot_groups` |
-| `ekip` | `team` | derived from bearer token team, used for boundary/quota |
-| — | `session_id` | optional; passed to runtime and flow child tasks for session transcript/memory |
-| — | `a2a_state` | A2A mapping of `status` (below) |
+| platform-api (and worker) | platform-api | 8401 |
+| policy-service | agent-gateway | 8402 |
+| runtime-controller | agent-runtime | 8403 |
+| agentgateway | agent-gateway | 8410 |
+| LiteLLM | agent-gateway | 4000 |
+| mock MCP server | agent-catalog | 8420 |
+| docket registry | agent-registry | 8100 |
+| OTel Collector | platform-ops | 4317, 4318 |
 
-### Status values and A2A mapping
+## Errors
 
-| Internal `status` | Meaning | `a2a_state` |
-|---|---|---|
-| `sirada` | queued | `SUBMITTED` |
-| `calisiyor` | running | `WORKING` |
-| `onaylaniyor` | approval claim in flight (CAS) | `WORKING` |
-| `onay_bekliyor` | waiting for human/tool approval | `WORKING` |
-| `tamamlandi` | completed | `COMPLETED` |
-| `insana_aktarildi` | handed to a human | `INPUT_REQUIRED` |
-| `iptal_edildi` | cancelled | `CANCELED` |
-| `durduruldu` | stopped (e.g. frozen agent rule 6) | `CANCELED` |
-| `reddedildi` | denied by approver | `CANCELED` |
-| `basarisiz` | failed | `FAILED` |
+Every non-2xx body is `{"error": {"code", "message", "status", "rule"?, "run_id"?, "details"?}}`.
 
-Stage-1 maps `trace_id` to task id; a future multi-run task may add a separate `task_id`
-while keeping `trace_id` as the trace key.
-
-## Run-time approval
-
-| Note / concept | Wire key | Notes |
-|---|---|---|
-| onay kimliği | `approval_id` | one-time approval id |
-| takip | `trace_id` | approval is trace-bound |
-| araç | `tool` | approval is tool-bound |
-| argüman özeti | `args_digest` | `sha256` over canonical `{tool, args}` |
-| onaylayan | `approved_by` | human/service identity |
-| tek kullanım | `single_use` | default `true` |
-| son kullanma | `expires_at` | ISO-8601, default +10 min |
-| kullanıldı | `used_at` | null until consumed |
-
-An approval for one tool/argument pair never authorises another; a mismatch or reuse is
-rejected. The gateway consumes a docket runtime-approval id as well when configured.
-
-## Agent package manifest
-
-| Note (§11, Turkish) | Manifest key | Notes |
-|---|---|---|
-| ajan | `agent` | lowercase name, matches directory |
-| sürüm | `version` | semver |
-| sahip | `owner` | team owning the package; authoring/publish team check |
-| tür | `type` | `tanimsal` or `kodlu` |
-| risk | `risk_level` | 0..3; ≥2 write needs approval |
-| model | `model` | model id |
-| sistem promptu | `system_prompt` | relative prompt file (e.g. `prompt.md`) |
-| beceriler | `skills` | list of `name@version` |
-| araçlar | `tools` | allowlist; anything else denied by rule 1 |
-| izinli çağıranlar | `allowed_callers` | caller types allowed to invoke |
-| pilot grupları | `pilot_groups` | optional; rule 7 when present |
-| bütçe | `budget_usd` | optional budget |
-| amaç | `purpose` | docket agent purpose |
-| — | `package_digest` | computed, see below |
-| — | `evals_digest` | computed over eval cases |
-| — | `evals/cases.yaml` | golden cases (`id`, `input`, `expect_contains`, `must_not_contain`) |
-
-`package_digest = sha256(canonical list of sha256(manifest.yaml, system_prompt, skills/**, references/**, flow.yaml if present))`.
-Edits to prompt/skill/reference/manifest/flow change `package_digest`; edits to eval cases change
-`evals_digest` only. Every task/run records the `package_digest` it ran.
-
-## Signed eval evidence
-
-Required before publish/approval:
-
-| Field | Meaning |
+| Status | Meaning |
 |---|---|
-| `suite` | eval suite name; must equal manifest eval suite |
-| `success_rate` | 0..1 |
-| `total_cases` | case count |
-| `dataset_hash` | sha256 of the dataset |
-| `harness_version` | e.g. `docket-evalkit-0.1.4` |
-| `started_at` / `finished_at` | timezone-aware ISO-8601 |
-| `suites` | per-suite results; totals must sum |
-| `package_digest` | must equal catalog package digest |
-| `attestation` | signature over canonical payload minus `attestation` |
+| 401 | No token, or the token is invalid, expired or belongs to a finished run |
+| 403 | Not allowed: tool, scope, caller, policy, or `approval_required` |
+| 404 | Not found, or it belongs to another tenant |
+| 409 | Same `Idempotency-Key` with different content, or an illegal status change |
+| 423 | Agent is frozen |
+| 503 | Freeze state, run state or policy is unknown. Always deny, never guess |
 
-## Trace / span
+## platform-api
 
-| Note / concept | Wire key | Notes |
+Callers authenticate with corporate OIDC tokens. Claims used: `sub`, `tenant`, `roles`
+(`viewer`, `developer`, `approver`, `security`, `service`), `client_id` for services.
+
+| Endpoint | Caller | Notes |
 |---|---|---|
-| iz kimliği | `span_id` | 16 hex |
-| üst iz | `parent_span_id` | run root span or parent |
-| ad | `name` | `agent.run`, `model.complete`, `tool.<name>` |
-| tür | `kind` | `model`, `tool`, `control` |
-| başlangıç / bitiş | `start_ns` / `end_ns` | epoch nanoseconds |
-| durum | `status` | `ok`, `error`, `approval_required` |
-| özellikler | `attributes` | `gen_ai.*`, `aplat.trace_id`, masked values; no message body |
+| `POST /v1/agents/{tenant}/{agent}/runs?wait=20` | user, service | `Idempotency-Key` required. Body `{"input": object, "env": "pilot", "pilot_group": null}`. 202 `Run` |
+| `GET /v1/runs`, `GET /v1/runs/{run_id}` | user, service | `Run` |
+| `POST /v1/runs/{run_id}:cancel` | user, service | |
+| `GET /v1/runs/{run_id}/events` | user, service | SSE. `id:` is `seq`, supports `Last-Event-ID` |
+| `POST /v1/runs/{run_id}/events` | box | Body `{"events": [{"type", "ts", "data"}]}`. The server assigns `seq` |
+| `GET /v1/runs/{run_id}/input` | box | `{"input": object}` |
+| `POST /v1/runs/{run_id}/result` | box | `{"status", "result", "error", "cost_usd"}`, status is `completed`, `handed_off`, `cancelled`, `frozen` or `failed` |
+| `GET /v1/runs/{run_id}/active` | policy-service | `{"active": bool}`. False once the run is terminal |
+| `GET /.well-known/jwks.json` | anyone | Old and new key together during rotation |
+| `GET /v1/agents...`, `:freeze`, `:request-unfreeze`, `:unfreeze`, `GET /v1/decisions` | user | docket bridge, status codes unchanged |
 
-`GET /v1/tasks/{id}/trace` returns the run's spans, plus `children` for A2A sub-tasks.
-Masking (cards, phones, secret-named keys) happens in platform-ops at span and OTLP ingest.
+Box calls carry the run_token; `run_id` in the path must equal the claim.
+Statuses and allowed changes: `platform_contracts/transitions.json`.
 
-## Flow definition (`flow.yaml`)
+## run_token and grant
 
-Optional per package; `flow.yaml` is part of `package_digest`. Flow runs create one child task
-per sequential step (or one per parallel branch) with `parent_trace_id` = flow trace, so
-`/v1/tasks/{flow_id}/trace` returns the stage children and their spans.
+- run_token: ES256 JWT, claims in `run-token.schema.json`, `kid` in the header. Says who, which
+  agent and which run. Never logged, never put in a span.
+- grant: signed by docket (Ed25519), sent as `x-agent-grant`. Says which tools and scopes.
+- The gateway requires both. Tenant, agent, version and env must be equal in the two.
+- `sub` is a pseudonym. docket receives the same value as `subject`, with the same `subject_type`.
 
-| Field / concept | Wire key | Notes |
-|---|---|---|
-| akış adı | `name` | resolved by `GET /v1/flows`, `POST /v1/flows/{name}/run` |
-| başlangıç | `start` | defaults to first step |
-| adım sınırı | `max_steps` | 1..16; runtime also guards |
-| adım | `steps[]` | `id` (unique), `agent` (existing package), `input` template |
-| başarı dalı | `on_success` | next step id or `end` (default) |
-| hata dalı | `on_failure` | next step id or `end` (default) |
-| girdi şablonu | `input` | `{{input}}`, `{{prev}}`, `{{steps.<id>}}` |
-| paralel dal | `parallel[]` | `[{id, agent, input}]`; branches run concurrently; stage succeeds only when all succeed; `max_steps` counts branches |
-| akış görevi | task `flow_name` | flow name on parent task |
-| adım kayıtları | task `flow_steps[]` | `{id, agent, parent_step?, status, task_id, trace_id, result, error}` |
-| döngü | — | rejected at load (`FlowError`), plus `flow_max_steps_exceeded` at runtime |
-| kuyruk | `QUEUE_CONCURRENCY` | in-process FIFO; default 6; `GET /v1/queue` → `concurrency, active, queued, tasks[{position}]`; `payload_json` persists queued payload |
+## policy-service
 
-## Session / memory (agent-runtime)
+`POST /check` on every `tools/call`. The order is fixed: token and grant valid and for the same
+agent, run active, agent not frozen, tool in grant, scopes sufficient, then policy rules.
+Tool metadata comes from `agent-catalog/tools/*.yaml`; a tool without a file is closed. Nothing
+that grants permission is ever read from the request body. The decision goes to the span as
+`platform.policy.decision` (`allow`, `deny`, `approval_required`) and `platform.policy.rule`.
 
-| Field / concept | Wire key | Notes |
-|---|---|---|
-| oturum kimliği | task/run `session_id` | optional on `POST /v1/tasks`, `POST /v1/flows/{name}/run`, runtime `POST /v1/runs`; passed to flow child tasks |
-| konuşma geçmişi | runtime `session` table | one transcript per `(session_id, agent)`; only final user/assistant text, last 20 messages; no system/tool payloads |
-| oturum API | `GET /v1/sessions/{id}` | `agents[{agent,messages_count,turns,updated_at}]` + `memory[]` |
-| mesajlar | `GET /v1/sessions/{id}/messages?agent=` | stored transcript |
-| bellek | `GET/PUT /v1/sessions/{id}/memory` | PUT `{agent,key,value}`; injected into system prompt as `## Session memory` on next run |
-| silme | `DELETE /v1/sessions/{id}`, `DELETE /v1/sessions/{id}/memory/{key}?agent=` | remove transcript+memory / one key |
+## runtime-controller
 
-## AgentSandbox (Kubernetes)
+`POST /v1/boxes` (`BoxRequest` -> `Box`, 201, or 200 when the run_id already has a box),
+`GET /v1/boxes/{run_id}`, `DELETE /v1/boxes/{run_id}`. Bearer service token.
+The controller creates the per-run LiteLLM key and deletes it when the box ends.
 
-| Field / concept | Wire key | Notes |
-|---|---|---|
-| sandbox isteği | `AgentSandbox.spec.agent` | required; other spec fields: `traceId`, `image`, `gatewayImage`, `modelMode`, `modelBaseUrl`, `opsUrl`, `otelEndpoint`, `platformApiUrl`, `ttlSeconds`, `persistence` (`enabled` default true, `size`, `storageClassName`), `labels` |
-| durum | `status.phase` | `Pending`, `Starting`, `Ready`, `Failed`, `Succeeded`; also `podName`, `podIP`, `observedGeneration`, `message` |
-| pod | `<name>-sandbox` Pod | runtime + gateway sidecar, localhost gateway, read-only rootfs, non-root, cap-drop ALL, no SA token |
-| veri | `<name>-data` PVC | `/data` for runtime+gateway SQLite (session/memory) when persistence enabled; `enabled:false` → memory `emptyDir` |
-| ağ | `<name>-egress` NetworkPolicy | egress deny-all (no egress rule); loopback works |
-| yaşam döngüsü | ownerReferences | deleting CR GCs Pod, NetworkPolicy + PVC; `ttlSeconds` deletes CR; generation changes recreate Pod |
+Box environment: `RUN_ID`, `RUN_TOKEN`, `LLM_KEY`, `TRACEPARENT`, `PACKAGE_REF`, `PACKAGE_DIGEST`,
+`TENANT`, `AGENT`, `AGENT_VERSION`, `RUN_ENV`, `MAX_SECONDS`, `MAX_STEPS`, `BUDGET_USD`,
+`GATEWAY_URL`, `LLM_BASE_URL`, `REGISTRY_PUBLIC_KEY`, `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
-## Promotion approval (human gate)
+## Packages
 
-`POST /v1/agents/{agent}/publish` with `promote: true` does not touch docket; it creates a
-pending promotion request and returns `202`. Approval executes the docket
-agent/version/validate/promote sequence.
+`agents/<name>/agent.yaml` (`agent-package.schema.json`), `prompt.md`, `skills/<name>/SKILL.md`,
+`agent.py` when `type: code`. Evals live in `evals/<name>/` and are not part of the package.
 
-| Field | Meaning |
+`package_digest`: for every file outside `__pycache__`, POSIX path relative to the package root and `sha256` hex of its
+bytes; sort by path; `sha256` of the UTF-8 text made of `<path>\0<hex>\n` lines; prefix `sha256:`.
+Timestamps and modes never count. The package is stored as `packages/<digest hex>.tar.gz` and that
+is also the `package_ref`, so a digest is enough to find a package. The archive is reproducible:
+sorted entries, zero mtime, uid and gid, mode 0644, no symlinks. The store is a directory or an HTTP
+server that answers `GET` and `PUT` on the same keys. The box verifies the digest after unpacking.
+
+| agent.yaml | docket AgentManifest |
 |---|---|
-| `promotion_id` | `prm_<12 hex>` |
-| `agent` / `version` / `package_digest` | requested package snapshot; approval re-checks current digest |
-| `eval_success_rate` / `eval_total_cases` | evidence snapshot shown on the approval screen |
-| `env` / `region` / `canary_weight` | promotion target |
-| `requested_by` | author/editor who requested promotion |
-| `approver` | human approving/rejecting |
-| `reason` | rejection reason |
-| `status` | `onay_bekliyor`, `onaylaniyor`, `onaylandi`, `reddedildi` |
-| `publish_result` | stored docket result after `onaylandi` |
+| `agent`, `version`, `owner`, `tenant`, `purpose`, `tools`, `skills`, `data_scopes`, `human_gate`, `allowed_callers`, `pilot_groups` | same name |
+| `model`, `budget_usd_per_run` | `model_policy.primary`, `model_policy.budget_usd_per_task` |
+| `evals.*` | `evals.*` |
+| `fallback` | `sla.fallback` |
+| computed | `package_digest` |
 
-Status changes use compare-and-set (`onay_bekliyor` → `onaylaniyor`); the loser gets
-`409 promotion_not_pending`; a failed docket call releases the claim back to `onay_bekliyor`.
-Approval is refused with `409 package_changed` if the catalog digest changed after the request.
+## Trace
 
-## Endpoint map (stage 1 + slices)
-
-- `platform-api` :8401 — tasks `/v1/tasks`, approval bridge `/v1/tasks/{id}/approve|deny`,
-  trace `/v1/tasks/{id}/trace`, fleet `/v1/fleet`, queue `/v1/queue`, flows `/v1/flows`,
-  `/v1/flows/{name}/run`,
-  webhooks `/v1/webhooks/{source}`, authoring `/v1/agents/{agent}/package|draft|propose|eval|publish`,
-  promotions `/v1/promotions`, `/v1/promotions/{id}/approve|reject`,
-  token exchange `/v1/tokens/exchange|verify`.
-- `platform-ops` :8404 — `/v1/runs`, `/v1/traces/spans`, `/v1/otel/v1/traces`,
-  `/v1/content`, `/v1/error-clusters`, `/v1/cost`.
-- `agent-runtime` :8403 — `/v1/runs`, `/v1/runs/{id}/cancel|resume`, sessions
-  `/v1/sessions/{id}`, `/v1/sessions/{id}/messages`, `/v1/sessions/{id}/memory`.
-- `agent-gateway` :8402 — `/v1/tools/call`, `/v1/model/complete`, `/v1/approvals`,
-  `/v1/agentgateway/tools`, `/v1/agents/{agent}/freeze`.
-
-## Related
-
-- Schemas: `platform-ops/contracts/*.schema.json`
-- Kubernetes operator: `agent-runtime/k8s/README.md` (`AgentSandbox` CRD/RBAC/operator manifests)
-- Coverage and open gaps: `platform-ops/COVERAGE.md`
-- Workspace summary: `README.md`
+OpenTelemetry GenAI, version pinned in `platform_contracts/trace.json`, which also lists required,
+optional and forbidden attributes. Content is never written to a span, only `*_ref` addresses.
+platform-api starts the trace; the box receives `TRACEPARENT` and sends `traceparent` on every
+model and tool call.

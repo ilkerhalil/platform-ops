@@ -2,3 +2,10 @@ __pycache__/
 *.pyc
 *.db
 .env
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.data/
+node_modules/

@@ -1,0 +1,37 @@
+{
+  "queued": [
+    "running",
+    "cancelled",
+    "frozen",
+    "rejected",
+    "failed"
+  ],
+  "running": [
+    "waiting_approval",
+    "waiting_input",
+    "completed",
+    "handed_off",
+    "cancelled",
+    "frozen",
+    "failed"
+  ],
+  "waiting_approval": [
+    "running",
+    "rejected",
+    "cancelled",
+    "frozen",
+    "failed"
+  ],
+  "waiting_input": [
+    "running",
+    "cancelled",
+    "frozen",
+    "failed"
+  ],
+  "completed": [],
+  "handed_off": [],
+  "cancelled": [],
+  "frozen": [],
+  "rejected": [],
+  "failed": []
+}

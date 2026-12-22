@@ -1,0 +1,36 @@
+{
+  "agent": "claim-triage",
+  "version": "1.0.0",
+  "owner": "claims-team",
+  "tenant": "kartlar",
+  "purpose": "Kart taleplerini sınıflandırır",
+  "type": "tanimsal",
+  "engine": "langgraph",
+  "model": "kurum-ici-llm@2026-09",
+  "tools": [
+    "card.get_statement"
+  ],
+  "skills": [
+    "claim-read"
+  ],
+  "risk_level": 0,
+  "data_scopes": [
+    "cards:read"
+  ],
+  "budget_usd_per_run": 0.05,
+  "limits": {
+    "max_seconds": 600,
+    "max_steps": 20
+  },
+  "allowed_callers": [
+    "ic-portal"
+  ],
+  "evals": {
+    "suite": "claim-triage-v1",
+    "min_success_rate": 0.9,
+    "must_pass": [
+      "regression-core"
+    ]
+  },
+  "fallback": "insan kuyruğu"
+}

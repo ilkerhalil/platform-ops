@@ -1,0 +1,11 @@
+{
+  "run_id": "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tenant": "kartlar",
+  "agent": "claim-triage",
+  "version": "1.0.0",
+  "env": "pilot",
+  "package_ref": "packages/x.tar.gz",
+  "package_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "run_token": "a.b.c",
+  "traceparent": "00-cccccccccccccccccccccccccccccccc-eeeeeeeeeeeeeeee-01"
+}

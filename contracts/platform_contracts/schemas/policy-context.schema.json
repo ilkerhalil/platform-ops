@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.local/contracts/policy-context.schema.json",
+  "title": "PolicyContext",
+  "description": "docket policy context. Renaming a key silently disables rules 3, 4 and 7.",
+  "type": "object",
+  "required": [
+    "tainted",
+    "batch_records",
+    "pilot_group",
+    "approval_ids"
+  ],
+  "properties": {
+    "tainted": {
+      "type": "boolean"
+    },
+    "batch_records": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pilot_group": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approval_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.local/contracts/box-request.schema.json",
+  "title": "BoxRequest",
+  "description": "platform-api -> runtime-controller: POST /v1/boxes. Idempotent on run_id.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "tenant",
+    "agent",
+    "version",
+    "env",
+    "package_ref",
+    "package_digest",
+    "run_token",
+    "traceparent",
+    "limits"
+  ],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "pattern": "^run_[0-9a-f]{32}$"
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "agent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "env": {
+      "type": "string",
+      "enum": [
+        "sandbox",
+        "test",
+        "pilot",
+        "prod"
+      ]
+    },
+    "package_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "package_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "run_token": {
+      "type": "string",
+      "minLength": 1
+    },
+    "traceparent": {
+      "type": "string",
+      "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    },
+    "limits": {
+      "type": "object",
+      "title": "BoxLimits",
+      "additionalProperties": false,
+      "required": [
+        "max_seconds",
+        "max_steps",
+        "budget_usd"
+      ],
+      "properties": {
+        "max_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "budget_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

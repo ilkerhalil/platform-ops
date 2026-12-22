@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platform.local/contracts/agent-package.schema.json",
+  "title": "AgentPackage",
+  "description": "agents/<name>/agent.yaml. Maps one to one to the docket AgentManifest; see CONTRACTS.md.",
+  "type": "object",
+  "required": [
+    "agent",
+    "version",
+    "owner",
+    "tenant",
+    "purpose",
+    "type",
+    "engine",
+    "model",
+    "tools",
+    "skills",
+    "risk_level",
+    "data_scopes",
+    "budget_usd_per_run",
+    "limits",
+    "allowed_callers",
+    "evals",
+    "fallback"
+  ],
+  "properties": {
+    "agent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tenant": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 10
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "md",
+        "code"
+      ]
+    },
+    "engine": {
+      "type": "string",
+      "enum": [
+        "langgraph",
+        "copilot"
+      ]
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"
+      },
+      "uniqueItems": true
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{1,62}$"
+      },
+      "uniqueItems": true
+    },
+    "risk_level": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "data_scopes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "budget_usd_per_run": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "limits": {
+      "type": "object",
+      "title": "PackageLimits",
+      "additionalProperties": false,
+      "required": [
+        "max_seconds",
+        "max_steps"
+      ],
+      "properties": {
+        "max_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      }
+    },
+    "input_schema": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "output_schema": {
+      "anyOf": [
+        {
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "allowed_callers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "pilot_groups": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "default": []
+    },
+    "human_gate": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "fallback": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evals": {
+      "type": "object",
+      "title": "PackageEvals",
+      "additionalProperties": false,
+      "required": [
+        "suite",
+        "min_success_rate"
+      ],
+      "properties": {
+        "suite": {
+          "type": "string",
+          "minLength": 1
+        },
+        "min_success_rate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "must_pass": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": []
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

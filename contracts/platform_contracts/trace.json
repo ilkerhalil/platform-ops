@@ -1,0 +1,56 @@
+{
+  "semconv": "gen_ai v0.1.0",
+  "operations": {
+    "invoke_agent": [
+      "gen_ai.operation.name",
+      "gen_ai.agent.name",
+      "gen_ai.agent.version",
+      "gen_ai.conversation.id",
+      "platform.run.id",
+      "platform.tenant",
+      "platform.env",
+      "platform.package.digest",
+      "platform.subject.hash",
+      "platform.chain",
+      "platform.tainted"
+    ],
+    "chat": [
+      "gen_ai.operation.name",
+      "gen_ai.request.model",
+      "gen_ai.usage.input_tokens",
+      "gen_ai.usage.output_tokens",
+      "platform.run.id"
+    ],
+    "execute_tool": [
+      "gen_ai.operation.name",
+      "gen_ai.tool.name",
+      "gen_ai.tool.call.id",
+      "platform.run.id",
+      "platform.policy.decision"
+    ]
+  },
+  "optional": [
+    "gen_ai.usage.cache_read.input_tokens",
+    "gen_ai.provider.name",
+    "gen_ai.response.model",
+    "gen_ai.input.messages_ref",
+    "gen_ai.output.messages_ref",
+    "gen_ai.tool.call.arguments_ref",
+    "gen_ai.tool.call.result_ref",
+    "error.type",
+    "platform.policy.rule",
+    "platform.cost.usd"
+  ],
+  "forbidden": [
+    "gen_ai.input.messages",
+    "gen_ai.output.messages",
+    "gen_ai.system_instructions",
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result"
+  ],
+  "legacy": {
+    "runner.run_id": "platform.run.id",
+    "prompt_tokens": "gen_ai.usage.input_tokens",
+    "completion_tokens": "gen_ai.usage.output_tokens"
+  }
+}

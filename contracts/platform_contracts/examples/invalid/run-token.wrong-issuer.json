@@ -1,0 +1,21 @@
+{
+  "iss": "x",
+  "aud": [
+    "agent-gateway",
+    "platform-api"
+  ],
+  "sub": "psn_1",
+  "subject_type": "employee",
+  "tenant": "kartlar",
+  "agent": "claim-triage",
+  "version": "1.0.0",
+  "env": "pilot",
+  "run_id": "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "chain": [
+    "claim-triage"
+  ],
+  "pilot_group": null,
+  "iat": 1,
+  "exp": 2,
+  "jti": "j1"
+}

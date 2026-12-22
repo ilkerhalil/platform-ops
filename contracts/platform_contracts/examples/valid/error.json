@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "agent_frozen",
+    "message": "agent is frozen",
+    "status": 423
+  }
+}
