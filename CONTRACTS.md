@@ -75,23 +75,37 @@ Statuses and allowed changes: `platform_contracts/transitions.json`.
 - The gateway requires both. Tenant, agent, version and env must be equal in the two.
 - `sub` is a pseudonym. docket receives the same value as `subject`, with the same `subject_type`.
 
+## agentgateway
+
+Paths open to a box: `/mcp`; on `/registry` its own `GET .../resolve` and `POST .../attest` and
+`GET /v1/revocations`; on `/platform` the box endpoints of its own run; on `/packages` its own
+package. The gateway adds `x-run-id` for the tool server and removes run_token and grant.
+
 ## policy-service
 
-`POST /check` on every `tools/call`. The order is fixed: token and grant valid and for the same
+`POST /check` on every `tools/call`: body `{"tool", "arguments"}`, headers `Authorization: Bearer
+<run_token>` and `x-agent-grant`. The order is fixed: token and grant valid and for the same
 agent, run active, agent not frozen, tool in grant, scopes sufficient, then policy rules.
 Tool metadata comes from `agent-catalog/tools/*.yaml`; a tool without a file is closed. Nothing
 that grants permission is ever read from the request body. The decision goes to the span as
 `platform.policy.decision` (`allow`, `deny`, `approval_required`) and `platform.policy.rule`.
+A `write` tool is refused with 403 `approval_required` (rule 2) without a matching approval.
 
 ## runtime-controller
 
 `POST /v1/boxes` (`BoxRequest` -> `Box`, 201, or 200 when the run_id already has a box),
 `GET /v1/boxes/{run_id}`, `DELETE /v1/boxes/{run_id}`. Bearer service token.
-The controller creates the per-run LiteLLM key and deletes it when the box ends.
+`DELETE` answers 204, or 404 when there is no box.
+The controller creates the per-run LiteLLM key and deletes it when the box ends. The key carries
+`team_id` (the agent's `owner`) and `metadata` `tenant`, `agent`, `run_id`, which the freeze hook reads.
+Services run in the namespace `platform`, boxes in `agent-runs`; NetworkPolicies select
+`app.kubernetes.io/name`.
 
 Box environment: `RUN_ID`, `RUN_TOKEN`, `LLM_KEY`, `TRACEPARENT`, `PACKAGE_REF`, `PACKAGE_DIGEST`,
 `TENANT`, `AGENT`, `AGENT_VERSION`, `RUN_ENV`, `MAX_SECONDS`, `MAX_STEPS`, `BUDGET_USD`,
-`GATEWAY_URL`, `LLM_BASE_URL`, `REGISTRY_PUBLIC_KEY`, `OTEL_EXPORTER_OTLP_ENDPOINT`.
+`GATEWAY_URL`, `LLM_BASE_URL`, `REGISTRY_PUBLIC_KEY` (docket's JWKS), `MODEL_PRICES`,
+`OTEL_EXPORTER_OTLP_ENDPOINT`.
+The box sends the event `message_delta {"name": "heartbeat"}` every 20 seconds.
 
 ## Packages
 

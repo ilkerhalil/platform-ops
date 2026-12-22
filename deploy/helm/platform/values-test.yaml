@@ -1,0 +1,28 @@
+# Test environment. Set the addresses the infrastructure team gives you.
+ingress:
+  host: platform.test.example.internal
+services:
+  platform-api:
+    env:
+      PLATFORM_OIDC_ISSUER: https://idp.test.example.internal/
+      PLATFORM_OIDC_JWKS_URL: https://idp.test.example.internal/jwks.json
+  agentgateway:
+    env:
+      TOOLS_MCP_URL: http://catalog-mock:8420/mcp
+      PACKAGES_HOST: package-store.test.example.internal:80
+  litellm:
+    env:
+      VLLM_API_BASE: http://vllm.test.example.internal/v1
+  platform-metrics:
+    env:
+      PLATFORM_DB_HOST_NAME: postgres.test.example.internal
+  # The mock MCP server of agent-catalog: test only, real tool servers elsewhere.
+  catalog-mock:
+    replicas: 2
+    image: {repository: "", digest: ""}
+    ports: [8420]
+    from: [agentgateway]
+    probe: {tcpSocket: {port: 8420}}
+    resources:
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {memory: 192Mi}

@@ -1,0 +1,56 @@
+groups:
+  - name: platform
+    rules:
+      - alert: PlatformRunErrorRateHigh
+        expr: >-
+          sum by (tenant, agent) (platform_runs_finished_15m{status="failed"})
+          / sum by (tenant, agent) (platform_runs_finished_15m) > 0.2
+          and sum by (tenant, agent) (platform_runs_finished_15m) >= 5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.tenant }}/{{ $labels.agent }}: more than 20% of runs fail"
+          runbook: >-
+            Open the failed runs of this agent in Langfuse and read error.type. If it started with
+            a new version, freeze the agent or promote the previous version in docket.
+      - alert: PlatformQueueGrowing
+        expr: platform_jobs_waiting > 20 and delta(platform_jobs_waiting[10m]) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} jobs are waiting and the number grows"
+          runbook: >-
+            Check that the workers run and that runtime-controller answers. If both are healthy,
+            look at vllm:num_requests_waiting, then add workers or boxes.
+      - alert: PlatformRegistryUnreachable
+        expr: up{job="docket"} == 0 or absent(up{job="docket"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: docket does not answer
+          runbook: >-
+            New runs and tool calls are refused (503) until it is back. Check the docket pods and
+            their database. Do not bypass the registry.
+      - alert: PlatformTeamBudget80
+        expr: platform_team_budget_used_ratio >= 0.8 < 1
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.team }} has used {{ $value | humanizePercentage }} of its monthly budget"
+          runbook: >-
+            Tell the owner team. The cost panel shows which agent spends it. LiteLLM refuses model
+            calls at 120%.
+      - alert: PlatformTeamBudget100
+        expr: platform_team_budget_used_ratio >= 1
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.team }} has used its whole monthly budget"
+          runbook: >-
+            Agree with the owner team: raise the budget in agent-gateway/llm/teams.yaml or freeze
+            the spending agent. At 120% all model calls of the team are refused.
+      - alert: PlatformMetricsMissing
+        expr: absent(platform_jobs_waiting)
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: The database metrics are gone, so queue, error and budget alarms are blind
+          runbook: Check the platform-metrics Collector and its database user.

@@ -1,0 +1,49 @@
+{
+  "title": "Agent Registry",
+  "uid": "agent-registry",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Registered agents",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "sum(agent_registry_agents_total)", "refId": "A" }]
+    },
+    {
+      "type": "gauge",
+      "title": "Runtime coverage (24h)",
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": { "defaults": { "min": 0, "max": 1, "unit": "percentunit" } },
+      "targets": [
+        { "expr": "max(agent_registry_runtime_coverage_ratio)", "refId": "A" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Versions by state",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "sum by (state) (agent_registry_versions_total)", "refId": "A" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Resolves / hour",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "sum(increase(agent_registry_resolves_total[1h]))", "refId": "A" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Stale and blocked versions",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        { "expr": "sum(agent_registry_stale_active_versions)", "refId": "A" },
+        { "expr": "sum(agent_registry_blocked_versions_total)", "refId": "B" }
+      ]
+    }
+  ]
+}

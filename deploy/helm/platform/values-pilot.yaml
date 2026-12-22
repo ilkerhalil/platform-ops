@@ -1,0 +1,18 @@
+# Pilot environment. Set the addresses the infrastructure team gives you.
+ingress:
+  host: platform.pilot.example.internal
+services:
+  platform-api:
+    env:
+      PLATFORM_OIDC_ISSUER: https://idp.example.internal/
+      PLATFORM_OIDC_JWKS_URL: https://idp.example.internal/jwks.json
+  agentgateway:
+    env:
+      TOOLS_MCP_URL: http://tool-server.example.internal/mcp
+      PACKAGES_HOST: package-store.example.internal:80
+  litellm:
+    env:
+      VLLM_API_BASE: http://vllm.example.internal/v1
+  platform-metrics:
+    env:
+      PLATFORM_DB_HOST_NAME: postgres.example.internal

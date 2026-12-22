@@ -1,0 +1,36 @@
+groups:
+  - name: agent-registry
+    rules:
+      - alert: AgentRegistryRuntimeCoverageLow
+        expr: agent_registry_runtime_coverage_ratio < 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Runtime coverage below 80%
+          description: >-
+            Only {{ $value }} of active deployments attested in the last 24h.
+      - alert: AgentRegistryNoResolves
+        expr: sum(increase(agent_registry_resolves_total[1h])) == 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: No manifest resolutions in the last hour
+          description: The runtime path may be bypassed or the registry unreachable.
+      - alert: AgentRegistryBlockedVersions
+        expr: sum(agent_registry_blocked_versions_total) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Blocked agent versions present
+          description: A security block is active; investigate before the next deploy.
+      - alert: AgentRegistryStaleActiveVersions
+        expr: sum(agent_registry_stale_active_versions) > 0
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: Active versions older than 90 days
+          description: Review ownership and re-validation for stale agent versions.

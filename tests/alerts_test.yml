@@ -1,0 +1,53 @@
+# promtool tests for deploy/monitoring/rules/platform.yml; run by tests/test_monitoring.py.
+rule_files: [rules/platform.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'platform_runs_finished_15m{tenant="kartlar",agent="claim-triage",status="failed"}'
+        values: "3x10"
+      - series: 'platform_runs_finished_15m{tenant="kartlar",agent="claim-triage",status="completed"}'
+        values: "7x10"
+      - series: 'platform_runs_finished_15m{tenant="kartlar",agent="quiet",status="failed"}'
+        values: "1x10"
+      - series: platform_jobs_waiting
+        values: "25+5x20"
+      - series: 'up{job="docket"}'
+        values: "1 1 0x10"
+      - series: 'platform_team_budget_used_ratio{team="claims-team"}'
+        values: "0.85x10"
+      - series: 'platform_team_budget_used_ratio{team="over-team"}'
+        values: "1.05x10"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PlatformRunErrorRateHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, tenant: kartlar, agent: claim-triage}
+      - eval_time: 16m
+        alertname: PlatformQueueGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+      - eval_time: 1m
+        alertname: PlatformRegistryUnreachable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PlatformRegistryUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, job: docket}
+      - eval_time: 5m
+        alertname: PlatformTeamBudget80
+        exp_alerts:
+          - exp_labels: {severity: warning, team: claims-team}
+      - eval_time: 5m
+        alertname: PlatformTeamBudget100
+        exp_alerts:
+          - exp_labels: {severity: critical, team: over-team}
+  - interval: 1m
+    input_series:
+      - series: platform_jobs_waiting
+        values: "50x20"
+    alert_rule_test:
+      # A queue that is long but not growing is not an alarm.
+      - eval_time: 16m
+        alertname: PlatformQueueGrowing
+        exp_alerts: []

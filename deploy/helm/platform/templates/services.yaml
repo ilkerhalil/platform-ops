@@ -1,0 +1,103 @@
+{{- range $name, $s := .Values.services }}
+{{- if ne $s.enabled false }}
+{{- $source := $s.imageOf | default $name }}
+{{- $image := (index $.Values.services $source).image }}
+{{- $env := dict }}
+{{- if $s.envOf }}{{- $env = deepCopy ((index $.Values.services $s.envOf).env | default dict) }}{{- end }}
+{{- $env = merge (deepCopy ($s.env | default dict)) $env }}
+{{- $ref := printf "%s@%s" (required (printf "services.%s.image.repository is required" $source) $image.repository) (required (printf "services.%s.image.digest is required" $source) $image.digest) }}
+{{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $ref) }}{{- fail (printf "%s: image must be pinned by sha256 digest" $name) }}{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {app.kubernetes.io/name: {{ $name }}}
+spec:
+  replicas: {{ $s.replicas }}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: {{ $name }}}
+      annotations: {platform/config-hash: {{ $.Values.configHash | quote }}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: {{ $name }}}
+      {{- if $s.migrate }}
+      initContainers:
+        - name: migrate
+          image: {{ $ref }}
+          command: {{ toJson $s.migrate }}
+          {{- include "platform.env" (dict "env" $env "secret" $s.envSecret) | nindent 10 }}
+          {{- include "platform.security" . | nindent 10 }}
+          {{- include "platform.mounts" $s.mounts | nindent 10 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ $ref }}
+          {{- with $s.command }}
+          command: {{ toJson . }}
+          {{- end }}
+          {{- with $s.args }}
+          args: {{ toJson . }}
+          {{- end }}
+          {{- include "platform.env" (dict "env" $env "secret" $s.envSecret) | nindent 10 }}
+          {{- include "platform.security" . | nindent 10 }}
+          {{- include "platform.mounts" $s.mounts | nindent 10 }}
+          readinessProbe:
+            {{- toYaml $s.probe | nindent 12 }}
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- range $path, $source := $s.mounts }}
+        - name: {{ $path | trimPrefix "/" }}
+          {{- if $source.secret }}
+          secret: {secretName: {{ $source.secret }}, defaultMode: 0440}
+          {{- else }}
+          configMap: {name: {{ $source.configMap }}}
+          {{- end }}
+        {{- end }}
+{{- if or $s.ports $s.metricsPort }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {app.kubernetes.io/name: {{ $name }}}
+spec:
+  selector: {app.kubernetes.io/name: {{ $name }}}
+  ports:
+    {{- range $s.ports }}
+    - {name: port-{{ . }}, port: {{ . }}}
+    {{- end }}
+    {{- with $s.metricsPort }}
+    - {name: metrics, port: {{ . }}}
+    {{- end }}
+{{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+---
+{{ include "platform.ingressPolicy" (dict "name" $name "selector" (dict "app.kubernetes.io/name" $name) "service" $s "root" $) }}
+{{- end }}
+{{- end }}

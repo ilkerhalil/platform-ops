@@ -1,0 +1,41 @@
+# Nothing may connect unless a policy of a service says so. The policies of the boxes themselves
+# (their egress) belong to agent-runtime/deploy/networkpolicy.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+{{- range $name, $s := .Values.external }}
+---
+{{ include "platform.ingressPolicy" (dict "name" $name "selector" $s.selector "service" $s "root" $) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{ toJson $s.selector }}
+{{- end }}
+{{- with .Values.ingress.host }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: platform-api
+spec:
+  ingressClassName: {{ $.Values.ingress.className }}
+  tls:
+    - hosts: [{{ . | quote }}]
+      secretName: {{ $.Values.ingress.tlsSecret }}
+  rules:
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: platform-api, port: {number: 8401}}}
+{{- end }}

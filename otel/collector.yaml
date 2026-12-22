@@ -1,0 +1,212 @@
+# The one place where traces are renamed, masked and forwarded (OPS-05).
+# Only traces come in; logs and metrics sent to these ports are refused.
+extensions:
+  health_check: {endpoint: "0.0.0.0:13133"}
+
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: "0.0.0.0:4317"}
+      http: {endpoint: "0.0.0.0:4318"}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  # Nothing can read or rewrite a link's attributes, so a span that has links is dropped whole.
+  filter/links:
+    error_mode: propagate
+    trace_conditions:
+      - Len(span.links) > 0
+
+  transform:
+    # A statement that fails drops the batch: unmasked data is never passed on.
+    error_mode: propagate
+    trace_statements:
+      # 1. Old names (runner.*) to the trace contract names.
+      - statements:
+          - set(span.attributes["gen_ai.operation.name"], "invoke_agent") where span.attributes["runner.span.name"] == "agent.run"
+          - set(span.attributes["gen_ai.operation.name"], "chat") where span.attributes["runner.span.name"] == "model.call"
+          - set(span.attributes["gen_ai.operation.name"], "execute_tool") where span.attributes["runner.span.name"] == "tool.call"
+          - set(span.attributes["platform.run.id"], span.attributes["runner.run_id"]) where span.attributes["runner.run_id"] != nil
+          - set(span.attributes["gen_ai.agent.name"], span.attributes["runner.agent.name"]) where span.attributes["runner.agent.name"] != nil
+          - set(span.attributes["gen_ai.agent.version"], span.attributes["runner.agent.version"]) where span.attributes["runner.agent.version"] != nil
+          - set(span.attributes["platform.env"], span.attributes["runner.agent.env"]) where span.attributes["runner.agent.env"] != nil
+          - set(span.attributes["platform.tenant"], span.attributes["runner.agent.tenant"]) where span.attributes["runner.agent.tenant"] != nil
+          - set(span.attributes["platform.package.digest"], span.attributes["runner.agent.package_digest"]) where span.attributes["runner.agent.package_digest"] != nil
+          - set(span.attributes["gen_ai.request.model"], span.attributes["runner.model.name"]) where span.attributes["runner.model.name"] != nil
+          - set(span.attributes["gen_ai.usage.input_tokens"], span.attributes["runner.prompt_tokens"]) where span.attributes["runner.prompt_tokens"] != nil
+          - set(span.attributes["gen_ai.usage.output_tokens"], span.attributes["runner.completion_tokens"]) where span.attributes["runner.completion_tokens"] != nil
+          - set(span.attributes["gen_ai.usage.input_tokens"], span.attributes["runner.gen_ai.usage.prompt_tokens"]) where span.attributes["runner.gen_ai.usage.prompt_tokens"] != nil
+          - set(span.attributes["gen_ai.usage.output_tokens"], span.attributes["runner.gen_ai.usage.completion_tokens"]) where span.attributes["runner.gen_ai.usage.completion_tokens"] != nil
+          - set(span.attributes["platform.cost.usd"], span.attributes["runner.budget.cost_usd"]) where span.attributes["runner.budget.cost_usd"] != nil
+          - set(span.attributes["gen_ai.tool.name"], span.attributes["runner.tool.name"]) where span.attributes["runner.tool.name"] != nil
+          - set(span.attributes["gen_ai.tool.call.id"], span.attributes["runner.tool.call_id"]) where span.attributes["runner.tool.call_id"] != nil
+          - set(span.attributes["error.type"], span.attributes["runner.error.code"]) where span.attributes["runner.error.code"] != nil
+
+      # 2. Everything below fails closed. Each block is one OTTL context: mixing span and
+      #    spanevent paths in a block would run its span statements for events only.
+      #    - Every value the contract allows is an identifier, a number or an address, so text
+      #      with whitespace is message content wherever it sits.
+      #    - OTTL has no checksums, so every number of the right shape (IBAN, phone, card, TCKN)
+      #      is masked unless it touches a hex character, which keeps digests and ids readable.
+      #      The replacement runs twice because two numbers may share the character between them.
+      - statements:
+          - set(span.status.message, "")
+          - set(span.trace_state, "")
+          - set(span.attributes["platform.chain"], String(span.attributes["platform.chain"])) where IsList(span.attributes["platform.chain"])
+          - flatten(span.attributes)
+          # OTTL cannot walk values by type, so each contract key is checked: bytes and numbers
+          # long enough to be a phone, TCKN or card number do not pass.
+          - set(span.attributes["gen_ai.operation.name"], "[REDACTED]") where span.attributes["gen_ai.operation.name"] != nil and not (IsString(span.attributes["gen_ai.operation.name"]) or IsBool(span.attributes["gen_ai.operation.name"]) or ((IsInt(span.attributes["gen_ai.operation.name"]) or IsDouble(span.attributes["gen_ai.operation.name"])) and span.attributes["gen_ai.operation.name"] < 1000000000))
+          - set(span.attributes["gen_ai.agent.name"], "[REDACTED]") where span.attributes["gen_ai.agent.name"] != nil and not (IsString(span.attributes["gen_ai.agent.name"]) or IsBool(span.attributes["gen_ai.agent.name"]) or ((IsInt(span.attributes["gen_ai.agent.name"]) or IsDouble(span.attributes["gen_ai.agent.name"])) and span.attributes["gen_ai.agent.name"] < 1000000000))
+          - set(span.attributes["gen_ai.agent.version"], "[REDACTED]") where span.attributes["gen_ai.agent.version"] != nil and not (IsString(span.attributes["gen_ai.agent.version"]) or IsBool(span.attributes["gen_ai.agent.version"]) or ((IsInt(span.attributes["gen_ai.agent.version"]) or IsDouble(span.attributes["gen_ai.agent.version"])) and span.attributes["gen_ai.agent.version"] < 1000000000))
+          - set(span.attributes["gen_ai.conversation.id"], "[REDACTED]") where span.attributes["gen_ai.conversation.id"] != nil and not (IsString(span.attributes["gen_ai.conversation.id"]) or IsBool(span.attributes["gen_ai.conversation.id"]) or ((IsInt(span.attributes["gen_ai.conversation.id"]) or IsDouble(span.attributes["gen_ai.conversation.id"])) and span.attributes["gen_ai.conversation.id"] < 1000000000))
+          - set(span.attributes["platform.run.id"], "[REDACTED]") where span.attributes["platform.run.id"] != nil and not (IsString(span.attributes["platform.run.id"]) or IsBool(span.attributes["platform.run.id"]) or ((IsInt(span.attributes["platform.run.id"]) or IsDouble(span.attributes["platform.run.id"])) and span.attributes["platform.run.id"] < 1000000000))
+          - set(span.attributes["platform.tenant"], "[REDACTED]") where span.attributes["platform.tenant"] != nil and not (IsString(span.attributes["platform.tenant"]) or IsBool(span.attributes["platform.tenant"]) or ((IsInt(span.attributes["platform.tenant"]) or IsDouble(span.attributes["platform.tenant"])) and span.attributes["platform.tenant"] < 1000000000))
+          - set(span.attributes["platform.env"], "[REDACTED]") where span.attributes["platform.env"] != nil and not (IsString(span.attributes["platform.env"]) or IsBool(span.attributes["platform.env"]) or ((IsInt(span.attributes["platform.env"]) or IsDouble(span.attributes["platform.env"])) and span.attributes["platform.env"] < 1000000000))
+          - set(span.attributes["platform.package.digest"], "[REDACTED]") where span.attributes["platform.package.digest"] != nil and not (IsString(span.attributes["platform.package.digest"]) or IsBool(span.attributes["platform.package.digest"]) or ((IsInt(span.attributes["platform.package.digest"]) or IsDouble(span.attributes["platform.package.digest"])) and span.attributes["platform.package.digest"] < 1000000000))
+          - set(span.attributes["platform.subject.hash"], "[REDACTED]") where span.attributes["platform.subject.hash"] != nil and not (IsString(span.attributes["platform.subject.hash"]) or IsBool(span.attributes["platform.subject.hash"]) or ((IsInt(span.attributes["platform.subject.hash"]) or IsDouble(span.attributes["platform.subject.hash"])) and span.attributes["platform.subject.hash"] < 1000000000))
+          - set(span.attributes["platform.chain"], "[REDACTED]") where span.attributes["platform.chain"] != nil and not (IsString(span.attributes["platform.chain"]) or IsBool(span.attributes["platform.chain"]) or ((IsInt(span.attributes["platform.chain"]) or IsDouble(span.attributes["platform.chain"])) and span.attributes["platform.chain"] < 1000000000))
+          - set(span.attributes["platform.tainted"], "[REDACTED]") where span.attributes["platform.tainted"] != nil and not (IsString(span.attributes["platform.tainted"]) or IsBool(span.attributes["platform.tainted"]) or ((IsInt(span.attributes["platform.tainted"]) or IsDouble(span.attributes["platform.tainted"])) and span.attributes["platform.tainted"] < 1000000000))
+          - set(span.attributes["gen_ai.request.model"], "[REDACTED]") where span.attributes["gen_ai.request.model"] != nil and not (IsString(span.attributes["gen_ai.request.model"]) or IsBool(span.attributes["gen_ai.request.model"]) or ((IsInt(span.attributes["gen_ai.request.model"]) or IsDouble(span.attributes["gen_ai.request.model"])) and span.attributes["gen_ai.request.model"] < 1000000000))
+          - set(span.attributes["gen_ai.usage.input_tokens"], "[REDACTED]") where span.attributes["gen_ai.usage.input_tokens"] != nil and not (IsString(span.attributes["gen_ai.usage.input_tokens"]) or IsBool(span.attributes["gen_ai.usage.input_tokens"]) or ((IsInt(span.attributes["gen_ai.usage.input_tokens"]) or IsDouble(span.attributes["gen_ai.usage.input_tokens"])) and span.attributes["gen_ai.usage.input_tokens"] < 1000000000))
+          - set(span.attributes["gen_ai.usage.output_tokens"], "[REDACTED]") where span.attributes["gen_ai.usage.output_tokens"] != nil and not (IsString(span.attributes["gen_ai.usage.output_tokens"]) or IsBool(span.attributes["gen_ai.usage.output_tokens"]) or ((IsInt(span.attributes["gen_ai.usage.output_tokens"]) or IsDouble(span.attributes["gen_ai.usage.output_tokens"])) and span.attributes["gen_ai.usage.output_tokens"] < 1000000000))
+          - set(span.attributes["gen_ai.tool.name"], "[REDACTED]") where span.attributes["gen_ai.tool.name"] != nil and not (IsString(span.attributes["gen_ai.tool.name"]) or IsBool(span.attributes["gen_ai.tool.name"]) or ((IsInt(span.attributes["gen_ai.tool.name"]) or IsDouble(span.attributes["gen_ai.tool.name"])) and span.attributes["gen_ai.tool.name"] < 1000000000))
+          - set(span.attributes["gen_ai.tool.call.id"], "[REDACTED]") where span.attributes["gen_ai.tool.call.id"] != nil and not (IsString(span.attributes["gen_ai.tool.call.id"]) or IsBool(span.attributes["gen_ai.tool.call.id"]) or ((IsInt(span.attributes["gen_ai.tool.call.id"]) or IsDouble(span.attributes["gen_ai.tool.call.id"])) and span.attributes["gen_ai.tool.call.id"] < 1000000000))
+          - set(span.attributes["platform.policy.decision"], "[REDACTED]") where span.attributes["platform.policy.decision"] != nil and not (IsString(span.attributes["platform.policy.decision"]) or IsBool(span.attributes["platform.policy.decision"]) or ((IsInt(span.attributes["platform.policy.decision"]) or IsDouble(span.attributes["platform.policy.decision"])) and span.attributes["platform.policy.decision"] < 1000000000))
+          - set(span.attributes["gen_ai.usage.cache_read.input_tokens"], "[REDACTED]") where span.attributes["gen_ai.usage.cache_read.input_tokens"] != nil and not (IsString(span.attributes["gen_ai.usage.cache_read.input_tokens"]) or IsBool(span.attributes["gen_ai.usage.cache_read.input_tokens"]) or ((IsInt(span.attributes["gen_ai.usage.cache_read.input_tokens"]) or IsDouble(span.attributes["gen_ai.usage.cache_read.input_tokens"])) and span.attributes["gen_ai.usage.cache_read.input_tokens"] < 1000000000))
+          - set(span.attributes["gen_ai.provider.name"], "[REDACTED]") where span.attributes["gen_ai.provider.name"] != nil and not (IsString(span.attributes["gen_ai.provider.name"]) or IsBool(span.attributes["gen_ai.provider.name"]) or ((IsInt(span.attributes["gen_ai.provider.name"]) or IsDouble(span.attributes["gen_ai.provider.name"])) and span.attributes["gen_ai.provider.name"] < 1000000000))
+          - set(span.attributes["gen_ai.response.model"], "[REDACTED]") where span.attributes["gen_ai.response.model"] != nil and not (IsString(span.attributes["gen_ai.response.model"]) or IsBool(span.attributes["gen_ai.response.model"]) or ((IsInt(span.attributes["gen_ai.response.model"]) or IsDouble(span.attributes["gen_ai.response.model"])) and span.attributes["gen_ai.response.model"] < 1000000000))
+          - set(span.attributes["gen_ai.input.messages_ref"], "[REDACTED]") where span.attributes["gen_ai.input.messages_ref"] != nil and not (IsString(span.attributes["gen_ai.input.messages_ref"]) or IsBool(span.attributes["gen_ai.input.messages_ref"]) or ((IsInt(span.attributes["gen_ai.input.messages_ref"]) or IsDouble(span.attributes["gen_ai.input.messages_ref"])) and span.attributes["gen_ai.input.messages_ref"] < 1000000000))
+          - set(span.attributes["gen_ai.output.messages_ref"], "[REDACTED]") where span.attributes["gen_ai.output.messages_ref"] != nil and not (IsString(span.attributes["gen_ai.output.messages_ref"]) or IsBool(span.attributes["gen_ai.output.messages_ref"]) or ((IsInt(span.attributes["gen_ai.output.messages_ref"]) or IsDouble(span.attributes["gen_ai.output.messages_ref"])) and span.attributes["gen_ai.output.messages_ref"] < 1000000000))
+          - set(span.attributes["gen_ai.tool.call.arguments_ref"], "[REDACTED]") where span.attributes["gen_ai.tool.call.arguments_ref"] != nil and not (IsString(span.attributes["gen_ai.tool.call.arguments_ref"]) or IsBool(span.attributes["gen_ai.tool.call.arguments_ref"]) or ((IsInt(span.attributes["gen_ai.tool.call.arguments_ref"]) or IsDouble(span.attributes["gen_ai.tool.call.arguments_ref"])) and span.attributes["gen_ai.tool.call.arguments_ref"] < 1000000000))
+          - set(span.attributes["gen_ai.tool.call.result_ref"], "[REDACTED]") where span.attributes["gen_ai.tool.call.result_ref"] != nil and not (IsString(span.attributes["gen_ai.tool.call.result_ref"]) or IsBool(span.attributes["gen_ai.tool.call.result_ref"]) or ((IsInt(span.attributes["gen_ai.tool.call.result_ref"]) or IsDouble(span.attributes["gen_ai.tool.call.result_ref"])) and span.attributes["gen_ai.tool.call.result_ref"] < 1000000000))
+          - set(span.attributes["error.type"], "[REDACTED]") where span.attributes["error.type"] != nil and not (IsString(span.attributes["error.type"]) or IsBool(span.attributes["error.type"]) or ((IsInt(span.attributes["error.type"]) or IsDouble(span.attributes["error.type"])) and span.attributes["error.type"] < 1000000000))
+          - set(span.attributes["platform.policy.rule"], "[REDACTED]") where span.attributes["platform.policy.rule"] != nil and not (IsString(span.attributes["platform.policy.rule"]) or IsBool(span.attributes["platform.policy.rule"]) or ((IsInt(span.attributes["platform.policy.rule"]) or IsDouble(span.attributes["platform.policy.rule"])) and span.attributes["platform.policy.rule"] < 1000000000))
+          - set(span.attributes["platform.cost.usd"], "[REDACTED]") where span.attributes["platform.cost.usd"] != nil and not (IsString(span.attributes["platform.cost.usd"]) or IsBool(span.attributes["platform.cost.usd"]) or ((IsInt(span.attributes["platform.cost.usd"]) or IsDouble(span.attributes["platform.cost.usd"])) and span.attributes["platform.cost.usd"] < 1000000000))
+          - replace_all_patterns(span.attributes, "value", "(?s)^.*\\s.*$$", "[REDACTED]")
+          - replace_all_patterns(span.attributes, "value", "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_all_patterns(span.attributes, "value", "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_all_patterns(span.attributes, "value", "(?i:bearer)[ :=_-]*[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*|sk-[A-Za-z0-9_-]{8,}", "[SECRET]")
+          - set(span.name, Concat([span.attributes["gen_ai.operation.name"], span.attributes["gen_ai.tool.name"]], " ")) where span.attributes["gen_ai.operation.name"] == "execute_tool"
+          - set(span.name, Concat([span.attributes["gen_ai.operation.name"], span.attributes["gen_ai.agent.name"]], " ")) where span.attributes["gen_ai.operation.name"] == "invoke_agent"
+          - set(span.name, Concat([span.attributes["gen_ai.operation.name"], span.attributes["gen_ai.request.model"]], " ")) where span.attributes["gen_ai.operation.name"] == "chat"
+          - set(span.name, "span") where span.attributes["gen_ai.operation.name"] == nil and not IsMatch(span.name, "^(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) )?[A-Za-z0-9_.:/{}*<>\\[\\]-]{1,120}$$")
+          - replace_pattern(span.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_pattern(span.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_pattern(span.name, "(?i:bearer)[ :=_-]*[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*|sk-[A-Za-z0-9_-]{8,}", "[SECRET]")
+          - set(span.attributes["langfuse.session.id"], span.attributes["gen_ai.conversation.id"]) where span.attributes["gen_ai.conversation.id"] != nil
+          - set(span.attributes["langfuse.trace.metadata.agent_name"], span.attributes["gen_ai.agent.name"]) where span.attributes["gen_ai.agent.name"] != nil
+          - set(span.attributes["langfuse.trace.metadata.agent_version"], span.attributes["gen_ai.agent.version"]) where span.attributes["gen_ai.agent.version"] != nil
+      - statements:
+          # Exception text and the like: no event attribute is needed, so none is kept.
+          - delete_matching_keys(spanevent.attributes, ".*")
+          - set(spanevent.name, "event") where not IsMatch(spanevent.name, "^(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) )?[A-Za-z0-9_.:/{}*<>\\[\\]-]{1,120}$$")
+          - replace_pattern(spanevent.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_pattern(spanevent.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_pattern(spanevent.name, "(?i:bearer)[ :=_-]*[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*|sk-[A-Za-z0-9_-]{8,}", "[SECRET]")
+      - statements:
+          - keep_keys(resource.attributes, ["service.name", "service.version", "deployment.environment.name"])
+          - flatten(resource.attributes)
+          - set(resource.attributes["service.name"], "[REDACTED]") where resource.attributes["service.name"] != nil and not (IsString(resource.attributes["service.name"]) or IsBool(resource.attributes["service.name"]) or ((IsInt(resource.attributes["service.name"]) or IsDouble(resource.attributes["service.name"])) and resource.attributes["service.name"] < 1000000000))
+          - set(resource.attributes["service.version"], "[REDACTED]") where resource.attributes["service.version"] != nil and not (IsString(resource.attributes["service.version"]) or IsBool(resource.attributes["service.version"]) or ((IsInt(resource.attributes["service.version"]) or IsDouble(resource.attributes["service.version"])) and resource.attributes["service.version"] < 1000000000))
+          - set(resource.attributes["deployment.environment.name"], "[REDACTED]") where resource.attributes["deployment.environment.name"] != nil and not (IsString(resource.attributes["deployment.environment.name"]) or IsBool(resource.attributes["deployment.environment.name"]) or ((IsInt(resource.attributes["deployment.environment.name"]) or IsDouble(resource.attributes["deployment.environment.name"])) and resource.attributes["deployment.environment.name"] < 1000000000))
+          - replace_all_patterns(resource.attributes, "value", "(?s)^.*\\s.*$$", "[REDACTED]")
+          - replace_all_patterns(resource.attributes, "value", "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_all_patterns(resource.attributes, "value", "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_all_patterns(resource.attributes, "value", "(?i:bearer)[ :=_-]*[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*|sk-[A-Za-z0-9_-]{8,}", "[SECRET]")
+      - statements:
+          - delete_matching_keys(scope.attributes, ".*")
+          - set(scope.name, "scope") where not IsMatch(scope.name, "^(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) )?[A-Za-z0-9_.:/{}*<>\\[\\]-]{1,120}$$")
+          - set(scope.version, "")
+          - replace_pattern(scope.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_pattern(scope.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
+          - replace_pattern(scope.name, "(?i:bearer)[ :=_-]*[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*|sk-[A-Za-z0-9_-]{8,}", "[SECRET]")
+
+  # Allow list: a key that is not here (message content, exception text, runner.*) is deleted.
+  # tests/test_collector_config.py keeps it in step with platform_contracts/trace.json.
+  redaction:
+    allow_all_keys: false
+    summary: silent
+    allowed_keys:
+      - gen_ai.operation.name
+      - gen_ai.agent.name
+      - gen_ai.agent.version
+      - gen_ai.conversation.id
+      - platform.run.id
+      - platform.tenant
+      - platform.env
+      - platform.package.digest
+      - platform.subject.hash
+      - platform.chain
+      - platform.tainted
+      - gen_ai.request.model
+      - gen_ai.usage.input_tokens
+      - gen_ai.usage.output_tokens
+      - gen_ai.tool.name
+      - gen_ai.tool.call.id
+      - platform.policy.decision
+      - gen_ai.usage.cache_read.input_tokens
+      - gen_ai.provider.name
+      - gen_ai.response.model
+      - gen_ai.input.messages_ref
+      - gen_ai.output.messages_ref
+      - gen_ai.tool.call.arguments_ref
+      - gen_ai.tool.call.result_ref
+      - error.type
+      - platform.policy.rule
+      - platform.cost.usd
+      - langfuse.session.id
+      - langfuse.trace.metadata.agent_name
+      - langfuse.trace.metadata.agent_version
+      - service.name
+      - service.version
+      - deployment.environment.name
+
+  batch:
+    send_batch_size: 1024
+    send_batch_max_size: 2048
+    timeout: 2s
+
+connectors:
+  # Output 2: the monitoring product gets durations, errors and counts only.
+  span_metrics:
+    metrics_flush_interval: 10s
+    histogram:
+      unit: s
+      explicit:
+        buckets: [100ms, 500ms, 1s, 2s, 5s, 10s, 30s, 1m, 5m, 15m]
+    dimensions:
+      - name: gen_ai.operation.name
+      - name: gen_ai.agent.name
+      - name: gen_ai.tool.name
+      - name: platform.tenant
+      - name: platform.policy.decision
+      - name: platform.policy.rule
+
+exporters:
+  otlp_http/langfuse:
+    endpoint: ${env:LANGFUSE_OTLP_ENDPOINT}
+    headers:
+      Authorization: ${env:LANGFUSE_AUTH_HEADER}
+      x-langfuse-ingestion-version: "4"
+    # Bounded: when Langfuse is down, old data is dropped and senders are never held back.
+    sending_queue: {enabled: true, queue_size: 2000}
+    retry_on_failure: {enabled: true, max_elapsed_time: 300s}
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/links, transform, redaction, batch]
+      exporters: [otlp_http/langfuse, span_metrics]
+    metrics:
+      receivers: [span_metrics]
+      processors: [memory_limiter]
+      exporters: [prometheus]

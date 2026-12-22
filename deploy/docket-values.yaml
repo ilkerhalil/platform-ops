@@ -1,0 +1,14 @@
+# docket's own chart (agent-registry/ops/k8s/helm), with the platform's rules (OPS-04): two
+# replicas, an external database, secrets from the vault.
+registry:
+  replicas: 2
+  databaseUrlSecret: agent-registry
+  extraEnv:
+    - {name: OIDC_ISSUER, value: platform-api}
+    - {name: OIDC_AUDIENCE, value: docket}
+    - {name: OIDC_JWKS_URL, value: "http://platform-api:8401/.well-known/jwks.json"}
+    - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-collector:4318"}
+admission:
+  replicas: 2
+postgres:
+  enabled: false

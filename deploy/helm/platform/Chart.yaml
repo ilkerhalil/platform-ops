@@ -1,0 +1,5 @@
+apiVersion: v2
+name: platform
+description: Services of the agent platform in the namespace "platform" (docket has its own chart)
+version: 0.1.0
+type: application

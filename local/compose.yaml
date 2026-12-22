@@ -1,0 +1,383 @@
+# The platform on one machine (OPS-03). Use it through the Makefile: `make e2e`.
+# Keys and passwords are generated into .state/ and are worth nothing outside this machine.
+# runtime-controller and the boxes run in the k3s container; cluster.py deploys them there.
+# Real parts everywhere; stubs.py only stands for the model, the corporate OIDC and Langfuse.
+name: platform-local
+
+# Fixed addresses for what pods in k3s reach: they go into Endpoints and NetworkPolicy.
+networks:
+  default:
+    ipam:
+      config: [{subnet: 172.30.57.0/24, ip_range: 172.30.57.128/25}]
+
+x-collector-image: &collector-image
+  otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    env_file: [{path: .state/postgres.env, required: false}]
+    volumes:
+      - ./databases.sql:/docker-entrypoint-initdb.d/databases.sql:ro
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U platform -d langfuse -h 127.0.0.1 -c 'select 1'"]
+      interval: 3s
+      retries: 30
+    mem_limit: 384m
+
+  stubs:
+    image: &python python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+    command: ["python", "/stubs.py"]
+    volumes:
+      - ./stubs.py:/stubs.py:ro
+      - ./.state/oidc:/state/oidc:ro
+    ports: ["127.0.0.1:8000:8000"]
+    mem_limit: 128m
+
+  # The files `catalog release` writes, served to runtime-controller and, through the gateway,
+  # to the boxes.
+  package-store:
+    image: *python
+    command: ["python", "-m", "http.server", "80", "--directory", "/store"]
+    volumes: [store:/store]
+    networks: {default: {ipv4_address: 172.30.57.13}}
+    mem_limit: 96m
+
+  docket:
+    image: platform-local/docket
+    build:
+      context: ../../agent-registry
+      additional_contexts: {sdk: ../../agent-registry-sdk}
+    env_file: [{path: .state/docket.env, required: false}]
+    environment:
+      OIDC_ISSUER: platform-api
+      OIDC_AUDIENCE: docket
+      OIDC_JWKS_URL: http://platform-api:8401/.well-known/jwks.json
+      GRANT_SIGNING_KEY_PATH: /keys/grant.key
+      GRANT_PUBLIC_KEY_PATH: /grant-keys/k1.pub
+      GRANT_SIGNING_KEY_ID: k1
+      # One key pair signs manifests and grants; boxes verify both with its JWKS.
+      SIGNING_BACKEND: ed25519
+      EVAL_SIGNING_KEY_ID: default
+    volumes:
+      - ./.state/docket:/keys:ro
+      - ./.state/grant-keys:/grant-keys:ro
+    command: ["sh", "-c", "docket init-db && docket serve --host 0.0.0.0 --port 8100"]
+    ports: ["127.0.0.1:8100:8100"]
+    depends_on: {postgres: {condition: service_healthy}}
+    healthcheck: &http-8100
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/healthz')"]
+      interval: 3s
+      retries: 30
+    mem_limit: 384m
+
+  platform-migrate:
+    image: platform-local/platform-api
+    build: &platform-build
+      context: ../../platform-api
+      additional_contexts: {contracts: ../contracts}
+    command: ["alembic", "upgrade", "head"]
+    environment: &platform-env
+      PLATFORM_OIDC_ISSUER: local-idp
+      PLATFORM_OIDC_AUDIENCE: platform-api
+      PLATFORM_OIDC_JWKS_URL: http://stubs:8000/jwks.json
+      PLATFORM_RUN_TOKEN_KEY_FILE: /keys/run-token.pem
+      PLATFORM_DOCKET_URL: http://docket:8100
+      PLATFORM_RUNTIME_URL: http://k3s:30403
+    env_file: &platform-env-file [{path: .state/platform.env, required: false}]
+    volumes: &platform-volumes
+      - ./.state/platform:/keys:ro
+    depends_on: {postgres: {condition: service_healthy}}
+    mem_limit: 256m
+
+  platform-api:
+    image: platform-local/platform-api
+    build: *platform-build
+    environment: *platform-env
+    env_file: *platform-env-file
+    volumes: *platform-volumes
+    ports: ["127.0.0.1:8401:8401"]
+    depends_on: &migrated
+      platform-migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8401/healthz')"]
+      interval: 3s
+      retries: 30
+    mem_limit: 256m
+
+  platform-worker:
+    image: platform-local/platform-api
+    build: *platform-build
+    command: ["python", "-m", "platform_api.worker"]
+    environment: *platform-env
+    env_file: *platform-env-file
+    volumes: *platform-volumes
+    depends_on: *migrated
+    mem_limit: 256m
+
+  policy-service:
+    image: platform-local/policy-service
+    build:
+      context: ../../agent-gateway
+      additional_contexts: {contracts: ../contracts, sdk: ../../agent-registry-sdk}
+    env_file: [{path: .state/policy.env, required: false}]
+    environment:
+      POLICY_PLATFORM_URL: http://platform-api:8401
+      POLICY_PLATFORM_TOKEN_FILE: /secrets/service-token
+      POLICY_DOCKET_URL: http://docket:8100
+      POLICY_GRANT_KEYS_DIR: /grant-keys
+      POLICY_TOOLS_DIR: /tools
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ./.state/policy:/secrets:ro
+      - ./.state/grant-keys:/grant-keys:ro
+      - ../../agent-catalog/tools:/tools:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8402/healthz')"]
+      interval: 3s
+      retries: 30
+    mem_limit: 256m
+
+  catalog-mock:
+    image: platform-local/catalog-mock
+    ports: ["127.0.0.1:8420:8420"]
+    build:
+      context: ../../agent-catalog
+      additional_contexts:
+        contracts: ../contracts
+        sdk: ../../agent-registry-sdk
+        runner: ../../agent-runner
+        evalkit: ../../evalkit
+    mem_limit: 192m
+
+  agentgateway:
+    image: cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    command: ["-f", "/config.yaml"]
+    environment:
+      OTLP_HOST: otel-collector:4318
+      PLATFORM_URL: http://platform-api:8401
+      PLATFORM_HOST: platform-api:8401
+      POLICY_HOST: policy-service:8402
+      GUARDRAIL_HOST: policy-service:9402
+      TOOLS_MCP_URL: http://catalog-mock:8420/mcp
+      TOOLS_KEY_FILE: /keys/tools.key
+      DOCKET_HOST: docket:8100
+      DOCKET_KEY_FILE: /keys/docket.key
+      PACKAGES_HOST: package-store:80
+      TOOL_CALLS_PER_MINUTE: "60"
+    volumes:
+      - ../../agent-gateway/tools/agentgateway.yaml:/config.yaml:ro
+      - ./.state/gateway:/keys:ro
+    env_file: [{path: .state/gateway.env, required: false}]
+    ports: ["127.0.0.1:8410:8410"]
+    networks: {default: {ipv4_address: 172.30.57.10}}
+    # agentgateway keeps resolved addresses, so it restarts when a backend is replaced.
+    depends_on:
+      platform-api: {condition: service_healthy, restart: true}
+      policy-service: {condition: service_healthy, restart: true}
+      docket: {condition: service_healthy, restart: true}
+    mem_limit: 192m
+
+  litellm:
+    image: platform-local/litellm
+    build:
+      context: ../../agent-gateway/llm
+      additional_contexts: {sdk: ../../agent-registry-sdk}
+    env_file: [{path: .state/litellm.env, required: false}]
+    environment:
+      VLLM_API_BASE: ${VLLM_API_BASE:-http://stubs:8000/v1}
+      VLLM_API_KEY: unused
+      DOCKET_URL: http://docket:8100
+      OTEL_EXPORTER: otlp_http
+      OTEL_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    ports: ["127.0.0.1:4000:4000"]
+    networks: {default: {ipv4_address: 172.30.57.11}}
+    depends_on: {postgres: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:4000/health/readiness')"]
+      interval: 5s
+      retries: 90
+    mem_limit: 1500m
+
+  otel-collector:
+    image: *collector-image
+    env_file: [{path: .state/collector.env, required: false}]
+    environment:
+      LANGFUSE_OTLP_ENDPOINT: ${LANGFUSE_OTLP_ENDPOINT:-http://stubs:8000}
+    volumes:
+      - ../otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports: ["127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
+    networks: {default: {ipv4_address: 172.30.57.12}}
+    mem_limit: 300m
+
+  # One LiteLLM team per owner team; runtime-controller puts each run key into its owner's team.
+  litellm-teams:
+    image: platform-local/litellm
+    entrypoint: ["python", "/llm/sync_teams.py"]
+    env_file: [{path: .state/litellm.env, required: false}]
+    environment: {LITELLM_URL: "http://litellm:4000"}
+    volumes: [../../agent-gateway/llm:/llm:ro]
+    depends_on: {litellm: {condition: service_healthy}}
+    mem_limit: 256m
+
+  k3s:
+    image: rancher/k3s:v1.30.4-k3s1
+    container_name: platform-local-k3s
+    command: ["server", "--disable=traefik,servicelb,metrics-server,local-storage"]
+    privileged: true
+    tmpfs: [/run, /var/run]
+    networks: {default: {ipv4_address: 172.30.57.14}}
+    mem_limit: 1500m
+
+  # Built here, run in k3s: `docker compose --profile images build`.
+  controller-image:
+    profiles: [images]
+    image: platform-local/runtime-controller
+    build: &runtime-build
+      context: ../../agent-runtime
+      target: controller
+      additional_contexts:
+        contracts: ../contracts
+        sdk: ../../agent-registry-sdk
+        runner: ../../agent-runner
+
+  box-image:
+    profiles: [images]
+    image: platform-local/agent-box
+    build:
+      <<: *runtime-build
+      target: box
+
+  # A small real model instead of the fake one: `make up MODEL=local`.
+  ollama:
+    profiles: [local-model]
+    image: ollama/ollama@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        ollama serve & sleep 3
+        ollama pull qwen2.5:0.5b && ollama cp qwen2.5:0.5b kurum-ici-llm-2026-09
+        wait
+    volumes: [ollama:/root/.ollama]
+    mem_limit: 1500m
+
+  # --- profile monitoring (OPS-07): `make up MONITORING=1` ------------------------------------
+  platform-metrics:
+    profiles: [monitoring]
+    image: *collector-image
+    env_file: [{path: .state/postgres.env, required: false}]
+    environment:
+      PLATFORM_DB_HOST_NAME: postgres
+      PLATFORM_DB_SSLMODE: disable
+    volumes:
+      - ../otel/platform-metrics.yaml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on: *migrated
+    mem_limit: 200m
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../deploy/monitoring/rules:/etc/prometheus/rules:ro
+      - ./.state/prometheus:/secrets:ro
+    ports: ["127.0.0.1:9090:9090"]
+    mem_limit: 300m
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:12.1.0@sha256:6ac590e7cabc2fbe8d7b8fc1ce9c9f0582177b334e0df9c927ebd9670469440f
+    env_file: [{path: .state/grafana.env, required: false}]
+    environment:
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./grafana:/etc/grafana/provisioning:ro
+      - ../deploy/monitoring/dashboards:/dashboards:ro
+    ports: ["127.0.0.1:3001:3000"]
+    mem_limit: 300m
+
+  # --- profile langfuse (OPS-03, OPS-06): `make up LANGFUSE=1`, needs about 4 GB free ---------
+  langfuse-web:
+    profiles: [langfuse]
+    image: langfuse/langfuse:3@sha256:314f4d79d6761299e4299dc646943f01bfabbc1daff286ab818245549aa5e9d6
+    env_file: &langfuse-env-file [{path: .state/langfuse.env, required: false}]
+    environment: &langfuse-env
+      NEXTAUTH_URL: http://localhost:3000
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_INIT_ORG_ID: local
+      LANGFUSE_INIT_PROJECT_ID: local
+      LANGFUSE_INIT_USER_EMAIL: admin@local.test
+      LANGFUSE_INIT_USER_NAME: admin
+      HOSTNAME: 0.0.0.0
+      NODE_OPTIONS: --max-old-space-size=768
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: &langfuse-needs
+      postgres: {condition: service_healthy}
+      clickhouse: {condition: service_healthy}
+      redis: {condition: service_started}
+      minio: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/public/health"]
+      interval: 5s
+      retries: 90
+    mem_limit: 1200m
+
+  langfuse-worker:
+    profiles: [langfuse]
+    image: langfuse/langfuse-worker:3@sha256:02c87eda9a9c6be5b3bf9a78041db86f06bad568d9dd434be3b3c1159f8d0579
+    env_file: *langfuse-env-file
+    environment: *langfuse-env
+    depends_on: *langfuse-needs
+    mem_limit: 800m
+
+  clickhouse:
+    profiles: [langfuse]
+    image: clickhouse/clickhouse-server:25.8@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
+    env_file: [{path: .state/clickhouse.env, required: false}]
+    volumes: [clickhouse:/var/lib/clickhouse]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"]
+      interval: 3s
+      retries: 40
+    mem_limit: 1500m
+
+  redis:
+    profiles: [langfuse]
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    env_file: [{path: .state/redis.env, required: false}]
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory-policy noeviction"]
+    mem_limit: 192m
+
+  minio:
+    profiles: [langfuse]
+    image: cgr.dev/chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b
+    env_file: [{path: .state/minio.env, required: false}]
+    entrypoint: ["sh", "-c"]
+    command: ["mkdir -p /data/langfuse && exec minio server /data"]
+    volumes: [minio:/data]
+    mem_limit: 300m
+
+volumes:
+  store: {}
+  postgres: {}
+  clickhouse: {}
+  minio: {}
+  ollama: {}

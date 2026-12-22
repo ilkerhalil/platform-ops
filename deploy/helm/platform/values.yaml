@@ -1,0 +1,167 @@
+# One entry per service; each gets its own Deployment, Service, PodDisruptionBudget and ingress
+# NetworkPolicy. Secrets are only named here: the vault creates them in the cluster.
+# Images are pinned by digest. Ours are not published yet: deploy.sh takes them from
+# images-<env>.yaml.
+boxNamespace: agent-runs
+# Namespaces of the cluster's ingress controller and monitoring.
+ingressNamespace: ingress-nginx
+monitoringNamespace: monitoring
+# Changes when a mounted config file changes, so that pods restart.
+configHash: ""
+
+ingress:
+  host: ""
+  className: nginx
+  tlsSecret: platform-api-tls
+
+services:
+  platform-api:
+    replicas: 2
+    image: {repository: "", digest: ""}
+    ports: [8401]
+    from: [agentgateway, policy-service, docket]
+    fromIngress: true
+    envSecret: platform-api
+    env:
+      PLATFORM_OIDC_AUDIENCE: platform-api
+      PLATFORM_DOCKET_URL: http://docket-registry:8100
+      PLATFORM_RUNTIME_URL: http://runtime-controller.agent-runs:8403
+      PLATFORM_RUN_TOKEN_KEY_FILE: /keys/run-token.pem
+    mounts:
+      /keys: {secret: platform-api-keys}
+    migrate: [alembic, upgrade, head]
+    probe: {httpGet: {path: /healthz, port: 8401}}
+    resources: &small
+      requests: {cpu: 100m, memory: 192Mi}
+      limits: {memory: 384Mi}
+
+  platform-worker:
+    replicas: 2
+    # Same image as platform-api.
+    imageOf: platform-api
+    command: [python, -m, platform_api.worker]
+    envSecret: platform-api
+    envOf: platform-api
+    mounts:
+      /keys: {secret: platform-api-keys}
+    probe:
+      exec:
+        command:
+          - python
+          - -c
+          - >-
+            import os, psycopg;
+            psycopg.connect(os.environ["PLATFORM_DATABASE_URL"].replace("+psycopg", ""),
+            connect_timeout=3).close()
+    resources: *small
+
+  policy-service:
+    replicas: 2
+    image: {repository: "", digest: ""}
+    ports: [8402, 9402]
+    from: [agentgateway]
+    envSecret: policy-service
+    env:
+      POLICY_PLATFORM_URL: http://platform-api:8401
+      POLICY_PLATFORM_TOKEN_FILE: /secrets/service-token
+      POLICY_DOCKET_URL: http://docket-registry:8100
+      POLICY_GRANT_KEYS_DIR: /grant-keys
+      POLICY_TOOLS_DIR: /tools
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    mounts:
+      /secrets: {secret: policy-service-token}
+      /grant-keys: {secret: docket-grant-public-keys}
+      /tools: {configMap: policy-tools}
+    probe: {httpGet: {path: /healthz, port: 8402}}
+    resources: *small
+
+  agentgateway:
+    replicas: 3
+    image:
+      repository: cr.agentgateway.dev/agentgateway
+      digest: sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    args: [-f, /config/agentgateway.yaml]
+    ports: [8410]
+    fromBoxes: true
+    env:
+      OTLP_HOST: otel-collector:4318
+      PLATFORM_URL: http://platform-api:8401
+      PLATFORM_HOST: platform-api:8401
+      POLICY_HOST: policy-service:8402
+      GUARDRAIL_HOST: policy-service:9402
+      DOCKET_HOST: docket-registry:8100
+      DOCKET_KEY_FILE: /keys/docket.key
+      TOOLS_KEY_FILE: /keys/tools.key
+      TOOLS_MCP_URL: ""
+      PACKAGES_HOST: ""
+      TOOL_CALLS_PER_MINUTE: "60"
+    mounts:
+      /config: {configMap: agentgateway-config}
+      /keys: {secret: agentgateway-keys}
+    probe: {tcpSocket: {port: 8410}}
+    resources: *small
+
+  litellm:
+    replicas: 2
+    image: {repository: "", digest: ""}
+    ports: [4000]
+    fromBoxes: true
+    from: [platform-api]
+    envSecret: litellm
+    env:
+      DOCKET_URL: http://docket-registry:8100
+      VLLM_API_BASE: ""
+      OTEL_EXPORTER: otlp_http
+      OTEL_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    probe: {httpGet: {path: /health/readiness, port: 4000}}
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {memory: 2Gi}
+
+  otel-collector:
+    replicas: 2
+    image: &collector
+      repository: otel/opentelemetry-collector-contrib
+      digest: sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    args: [--config=/config/collector.yaml]
+    ports: [4317, 4318]
+    fromBoxes: true
+    from: [platform-api, platform-worker, policy-service, agentgateway, litellm, docket]
+    metricsPort: 8889
+    envSecret: otel-collector
+    env:
+      LANGFUSE_OTLP_ENDPOINT: http://langfuse-web.langfuse:3000/api/public/otel
+    mounts:
+      /config: {configMap: collector-config}
+    probe: {httpGet: {path: /, port: 13133}}
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 512Mi}
+
+  platform-metrics:
+    replicas: 2
+    image: *collector
+    args: [--config=/config/platform-metrics.yaml]
+    metricsPort: 8889
+    envSecret: platform-metrics
+    env:
+      PLATFORM_DB_HOST_NAME: ""
+      PLATFORM_DB_SSLMODE: verify-full
+    mounts:
+      /config: {configMap: platform-metrics-config}
+    probe: {httpGet: {path: /, port: 13133}}
+    resources: *small
+
+# Deployed by their own charts; only their network access and disruption budget are set here.
+external:
+  docket:
+    selector: {app: agent-registry, component: registry}
+    ports: [8100]
+    from: [agentgateway, platform-api, policy-service, litellm, docket-admission]
+    fromMonitoring: true
+  # docket's admission webhook. The Kubernetes API server calls it and is not a pod.
+  docket-admission:
+    selector: {app: agent-registry, component: admission}
+    ports: [8443]
+    fromAnywhere: true

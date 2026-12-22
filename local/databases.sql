@@ -1,0 +1,3 @@
+CREATE DATABASE docket;
+CREATE DATABASE litellm;
+CREATE DATABASE langfuse;

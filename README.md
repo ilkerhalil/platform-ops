@@ -1,14 +1,58 @@
 # platform-ops
 
-Trace ve maliyet servisi + repolar arası JSON sözleşmeleri. Şifreli içerik deposu, OTel toplayıcı, maskeleme, hata kümeleme ve yedek tatbikatı dahildir.
+Shared contracts, deployment files, the OTel Collector and the local environment of the agent
+platform. `CONTRACTS.md` says how the repos fit together.
 
-- `POST /v1/runs` çalışma kaydı; `POST /v1/runs/{trace_id}:status`; `GET /v1/runs/{trace_id}` (zaman çizelgesi, token, maliyet); `GET /v1/runs`; `POST /v1/traces/spans`; `GET /v1/cost?agent=`.
-- Sözleşmeler: `contracts/run.schema.json`, `approval.schema.json`, `agent-package.schema.json`.
-- Kalıcılık: `PLATFORM_OPS_DB` (SQLite). Fiyatlar: `MODEL_INPUT_USD_PER_1K`, `MODEL_OUTPUT_USD_PER_1K`.
-- Integration: `integration/{e2e_demo,run_local,eval_publish_demo,k8s_demo}.py` (workspace-level; six sibling repos).
-- Coverage of the architecture note: `COVERAGE.md`; §11 field mapping: `CONTRACTS.md`.
-- `POST /v1/content` `{trace_id, role, content}`: içerik AES-256-GCM ile şifrelenip saklanır (`PLATFORM_CONTENT_KEY` 32 byte base64 zorunlu; yoksa 503); düz metin SQLite'a yazılmaz; `GET /v1/content/{id}` çözer.
-- `POST /v1/otel/v1/traces`: OTLP/HTTP JSON toplayıcı; GenAI span'larını aynı depoya düzleştirir. Span ve OTLP alımında kart/telefon/secret maskeleme yapılır; hata span'ları `GET /v1/error-clusters` altında normalize mesaja göre kümelenir.
-- `platform_ops.backup.drill(src, work)`: SQLite online backup → tar.gz → geri yükleme → `integrity_check` + tablo satır sayısı karşılaştırması; `e2e_demo.py` her koşuda tatbikatı yapar.
-- `scripts/live_eval.py` canlı altın vaka raporu; WORM arşiv teslimi docket `deliver-archive` ile yapılır. Ayrıntılı durum, açık dış/prod maddeler: `COVERAGE.md` (§ Open items).
-- Test: kök workspace'te `.venv/bin/pytest platform-ops/tests -q` (6 test).
+```
+contracts/    the platform-contracts package (its own tests)
+otel/         collector.yaml (traces in, masked, to Langfuse) and platform-metrics.yaml
+deploy/       Helm chart, deploy.sh, Langfuse values, alerts and dashboards
+local/        docker compose with stand-ins, seed and smoke scripts
+tests/        tests of the files above, against real containers
+```
+
+The repos are checked out next to each other; the local environment and `deploy.sh` build and read
+from `../agent-*`.
+
+## Commands
+
+```
+make test           # contract tests, then Collector, alert and chart tests (Docker)
+make test-cluster   # network rules in a throw-away k3s container
+make lint
+make up seed smoke  # the whole platform on this machine; make down
+make up MONITORING=1 seed smoke smoke-monitoring
+make up LANGFUSE=1 seed smoke-langfuse     # needs about 4 GB free
+make up MODEL=local                        # a small real model (Ollama) instead of the fixed one
+deploy/deploy.sh test|pilot                # see the header of the script
+```
+
+Local ports: platform-api 8401, agentgateway 8410, LiteLLM 4000, docket 8100, Collector
+4317/4318, Prometheus 9090, Grafana 3001, Langfuse 3000 (login in `local/.state/`).
+Keys are generated into `local/.state/` on the first `make up` and reused; `make down` keeps them.
+
+Not in the local environment: `runtime-controller` and boxes, which need Kubernetes. The smoke
+script plays the box.
+
+## What the Collector does to a trace
+
+`runner.*` names become contract names; attributes outside the contract, event attributes, status
+messages, scope attributes and trace state are removed; a span with links is dropped; a value with
+whitespace becomes `[REDACTED]`; names with free text become `span` or `event`.
+
+### Masking compared with `platform_contracts.mask_value`
+
+OTTL has no checksums and no lookarounds, so the Collector masks by shape:
+
+| | `mask_value` | Collector |
+|---|---|---|
+| IBAN, phone | by format | same |
+| Card, TCKN | only with a valid checksum | every 13-19 / 11 digit number |
+| Replacement | `[IBAN]`, `[CARD *1234]`, `[TCKN]`, `[PHONE]` | `[MASKED]` |
+| Number glued to a letter | masked | masked, except next to `a-f`/`A-F` (digests, ids) |
+| Secrets | by key name | keys outside the contract are dropped; Bearer, JWT, `sk-` in values |
+
+So the Collector over-masks (for example order numbers) and has one gap: a number written directly
+after or before a hex letter, such as `card4111111111111111`. Free text without whitespace in an
+allowed field cannot be recognised. Both sides are tested on the same samples in
+`tests/test_collector_masking.py`.

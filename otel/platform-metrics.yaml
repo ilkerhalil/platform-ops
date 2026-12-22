@@ -1,0 +1,66 @@
+# Numbers only the databases know (OPS-07): runs, durations, queue, cost, team budgets.
+# A Collector of its own, so that the one receiving spans from boxes holds no database password.
+# Give it a read-only database user.
+extensions:
+  health_check: {endpoint: "0.0.0.0:13133"}
+
+receivers:
+  sql_query/platform:
+    driver: postgres
+    datasource: >-
+      host=${env:PLATFORM_DB_HOST_NAME} port=5432 dbname=platform sslmode=${env:PLATFORM_DB_SSLMODE}
+      user=${env:POSTGRES_USER} password=${env:POSTGRES_PASSWORD}
+    collection_interval: 30s
+    queries:
+      - sql: >-
+          SELECT tenant, agent, status, count(*) AS n FROM run GROUP BY 1, 2, 3
+        metrics:
+          - {metric_name: platform_runs, value_column: n, attribute_columns: [tenant, agent, status], value_type: int}
+      - sql: >-
+          SELECT tenant, agent, status, count(*) AS n FROM run
+          WHERE finished_at > now() - interval '15 minutes' GROUP BY 1, 2, 3
+        metrics:
+          - {metric_name: platform_runs_finished_15m, value_column: n, attribute_columns: [tenant, agent, status], value_type: int}
+      - sql: >-
+          SELECT tenant, agent,
+          percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM finished_at - started_at)) AS p50,
+          percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM finished_at - started_at)) AS p95
+          FROM run WHERE finished_at > now() - interval '1 hour' AND started_at IS NOT NULL GROUP BY 1, 2
+        metrics:
+          - {metric_name: platform_run_duration_p50_seconds, value_column: p50, attribute_columns: [tenant, agent], value_type: double}
+          - {metric_name: platform_run_duration_p95_seconds, value_column: p95, attribute_columns: [tenant, agent], value_type: double}
+      - sql: >-
+          SELECT tenant, agent, sum(cost_usd) AS total, avg(cost_usd) AS per_run FROM run
+          WHERE created_at >= date_trunc('month', now()) GROUP BY 1, 2
+        metrics:
+          - {metric_name: platform_cost_month_usd, value_column: total, attribute_columns: [tenant, agent], value_type: double}
+          - {metric_name: platform_run_cost_usd, value_column: per_run, attribute_columns: [tenant, agent], value_type: double}
+      - sql: >-
+          SELECT count(*) AS n FROM procrastinate_jobs WHERE status = 'todo'
+        metrics:
+          - {metric_name: platform_jobs_waiting, value_column: n, value_type: int}
+  sql_query/litellm:
+    driver: postgres
+    datasource: >-
+      host=${env:PLATFORM_DB_HOST_NAME} port=5432 dbname=litellm sslmode=${env:PLATFORM_DB_SSLMODE}
+      user=${env:POSTGRES_USER} password=${env:POSTGRES_PASSWORD}
+    collection_interval: 30s
+    queries:
+      # agent-gateway/llm/sync_teams.py sets max_budget to 120 percent of the monthly budget.
+      - sql: >-
+          SELECT team_id AS team, spend / (max_budget / 1.2) AS used FROM "LiteLLM_TeamTable"
+          WHERE max_budget > 0
+        metrics:
+          - {metric_name: platform_team_budget_used_ratio, value_column: used, attribute_columns: [team], value_type: double}
+
+exporters:
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+    metric_expiration: 2m
+
+service:
+  extensions: [health_check]
+  pipelines:
+    metrics:
+      receivers: [sql_query/platform, sql_query/litellm]
+      exporters: [prometheus]

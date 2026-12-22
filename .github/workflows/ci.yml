@@ -1,0 +1,69 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.17"
+      - run: uv sync --frozen
+      - run: make lint
+      # Contract tests, then the Collector, alert and chart tests (they start containers).
+      - run: make test
+      - run: docker compose -f local/compose.yaml --profile "*" config -q
+
+  contracts-generated:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: contracts/generate.sh
+      - name: Generated types are current
+        run: |
+          git diff --exit-code -- contracts
+          test -z "$(git status --porcelain -- contracts)"
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No committed secret
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro"
+          zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          git /repo --redact --no-banner
+
+  network:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform-ops
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: platform-ops
+      # The box NetworkPolicy under test is agent-runtime's.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/agent-runtime
+          path: agent-runtime
+          token: ${{ secrets.PLATFORM_OPS_TOKEN || github.token }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.12.17"
+      - run: uv sync --frozen
+      - run: make test-cluster

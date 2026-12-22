@@ -1,0 +1,13 @@
+global: {scrape_interval: 10s, evaluation_interval: 10s}
+rule_files: [/etc/prometheus/rules/*.yml]
+scrape_configs:
+  - job_name: otel-collector
+    static_configs: [{targets: ["otel-collector:8889"]}]
+  - job_name: platform-metrics
+    static_configs: [{targets: ["platform-metrics:8889"]}]
+  - job_name: docket
+    # docket's /metrics needs the security role.
+    authorization: {credentials_file: /secrets/docket-audit.key}
+    static_configs: [{targets: ["docket:8100"]}]
+  - job_name: vllm
+    static_configs: [{targets: []}]
