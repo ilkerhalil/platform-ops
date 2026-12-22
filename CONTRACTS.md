@@ -236,3 +236,18 @@ reached does not stop a run: the step then has no address.
 platform-api offers the console `GET /v1/runs/{run_id}/content` ->
 `{"question", "sources": [{"title", "text"}], "answer"}` and passes the person's own token on;
 403 `forbidden`, 404 `content_not_found`.
+
+## On behalf of a user
+
+A tool file says `acts_as`: `service` (a service account) or `user` (the rights of the person who
+started the run). It is required for write and egress tools. For `user` the gateway exchanges the
+run_token at the identity system (RFC 8693), with an `audience` per tool; the identity system maps the
+run to the person, and the person's token never enters the box. Without token exchange
+(`POLICY_TOKEN_EXCHANGE` is not `true`) a write with `acts_as: user` is refused with 403
+`user_context_unavailable`.
+
+## Code workspace
+
+`/git/<owner>/<repo>.git/` at the gateway: run_token and grant, scope `repo:<owner>/<repo>`. The Git
+server, not the agent, limits a push to the branch `agent/<run_id>`; without that limit the route must
+stay off.

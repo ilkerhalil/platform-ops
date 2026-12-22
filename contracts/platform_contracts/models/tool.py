@@ -63,3 +63,9 @@ class Tool(BaseModel):
     max_response_chars: Annotated[int | None, Field(ge=100)] = 20000
     timeout_seconds: Annotated[int | None, Field(ge=1, le=300)] = 30
     input_schema: dict[str, Any]
+    acts_as: Annotated[
+        Literal['user', 'service'] | None,
+        Field(
+            description='Whose rights the tool uses at its system. Required for write and egress.'
+        ),
+    ] = 'service'

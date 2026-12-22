@@ -104,6 +104,15 @@
     },
     "input_schema": {
       "type": "object"
+    },
+    "acts_as": {
+      "type": "string",
+      "enum": [
+        "user",
+        "service"
+      ],
+      "default": "service",
+      "description": "Whose rights the tool uses at its system. Required for write and egress."
     }
   },
   "additionalProperties": false,
@@ -121,7 +130,8 @@
       },
       "then": {
         "required": [
-          "summary_template"
+          "summary_template",
+          "acts_as"
         ],
         "properties": {
           "summary_template": {

@@ -29,4 +29,8 @@ export type Tool = {
   max_response_chars?: number;
   timeout_seconds?: number;
   input_schema: {};
+  /**
+   * Whose rights the tool uses at its system. Required for write and egress.
+   */
+  acts_as?: "user" | "service";
 };
