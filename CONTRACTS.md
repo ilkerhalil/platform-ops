@@ -276,3 +276,20 @@ peer tool server in agent-gateway. The result is external text (`untrusted_outpu
   together get the other half, each at most its own budget. Seconds: what the parent has left.
 - Cancel, freeze and failure of the parent end its children. A child's cost is its own; the console
   adds up the chain.
+
+## Changes to the catalog from the console
+
+The console never publishes. platform-api opens a pull request in agent-catalog with a repository
+credential that only it holds (branches `console/<id>`, no merge right); CI and the reviewers decide.
+
+- `POST /v1/catalog/changes` `{"agent", "title", "files": [{"path", "content"}]}` → `{"id", "url", "status"}`,
+  role `developer`. An `Idempotency-Key` gives one pull request. Paths only under `agents/<agent>/`, and
+  only `agent.yaml`, `prompt.md`, `skills/**`, `evals/**`; no `..`, no links, no `agent.py`. The agent must
+  belong to the caller's tenant or be new. The author's name is in the pull request, never an e-mail.
+- `GET /v1/catalog/changes/{id}` → status `open`, `merged` or `closed`, and the CI checks
+  `[{"name", "status", "url"}]`.
+- `GET /v1/catalog/agents/{agent}/files` → the editable files on the main branch; `GET /v1/catalog/tools`
+  → name, description, kind and data class of each tool definition.
+- `POST /v1/runs/{run_id}/test-case` `{"expected_answer"}`, role `expert` → the same answer as a change: a
+  draft case built from the run (CAT-08), with recorded tool results. It reads content, so it also
+  needs `content_reader` and is logged as a read.
