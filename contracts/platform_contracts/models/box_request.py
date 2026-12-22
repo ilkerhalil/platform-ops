@@ -33,3 +33,10 @@ class BoxRequest(BaseModel):
         str, Field(pattern='^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$')
     ]
     limits: Annotated[BoxLimits, Field(title='BoxLimits')]
+    attempt: Annotated[
+        int | None,
+        Field(
+            description='Grows by one each time a paused run continues in a new box.',
+            ge=1,
+        ),
+    ] = 1

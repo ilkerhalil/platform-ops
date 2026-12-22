@@ -12,7 +12,12 @@
     "summary",
     "status",
     "requested_by",
-    "expires_at"
+    "expires_at",
+    "tenant",
+    "agent",
+    "tool_call_id",
+    "tainted",
+    "created_at"
   ],
   "properties": {
     "approval_id": {
@@ -89,6 +94,26 @@
         }
       ],
       "default": null
+    },
+    "tenant": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agent": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tool_call_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tainted": {
+      "type": "boolean",
+      "description": "The run had read external text when it asked."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
     }
   },
   "additionalProperties": false

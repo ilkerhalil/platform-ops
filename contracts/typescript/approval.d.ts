@@ -16,4 +16,12 @@ export interface Approval {
   reason?: string | null;
   expires_at: string;
   used_at?: string | null;
+  tenant: string;
+  agent: string;
+  tool_call_id: string;
+  /**
+   * The run had read external text when it asked.
+   */
+  tainted: boolean;
+  created_at: string;
 }

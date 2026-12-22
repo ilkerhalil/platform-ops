@@ -133,3 +133,54 @@ OpenTelemetry GenAI, version pinned in `platform_contracts/trace.json`, which al
 optional and forbidden attributes. Content is never written to a span, only `*_ref` addresses.
 platform-api starts the trace; the box receives `TRACEPARENT` and sends `traceparent` on every
 model and tool call.
+
+## Approval and pause
+
+A write needs a person. One approval covers one call: this run, this tool, exactly these arguments.
+
+1. The box calls the tool. policy-service answers 403 `approval_required` with
+   `details: {"tool", "args_digest"}`.
+2. The box saves its checkpoint and calls `:suspend`, then exits. In one transaction platform-api
+   creates the approvals, computes `args_digest` and the summary itself (from the tool's
+   `summary_template`) and moves the run to `waiting_approval`. The run_token stops working.
+3. A person decides. The person who started the run cannot decide.
+4. The run is queued again with the same version, a new run_token, `attempt + 1` and what is left of
+   time and budget. A denial also continues the run: the agent receives the reason as the tool result.
+   An approval that expires ends the run as `rejected`. Freeze or cancel ends it as usual.
+5. The new box asks docket for a new grant, loads the checkpoint and repeats the call.
+   policy-service spends the approval with `approvals:use` as the last check. Of two calls at the
+   same time one loses. An approval is spent even when the tool then fails.
+
+| Endpoint | Caller | Notes |
+|---|---|---|
+| `POST /v1/runs/{run_id}:suspend` | box | `{"approvals": [{"tool", "arguments", "tool_call_id"}], "cost_usd"}`, 200 `{"approvals": [Approval]}` |
+| `GET /v1/runs/{run_id}/input` | box | adds `"resume": null` or `{"decisions": [{"approval_id", "tool_call_id", "tool", "args_digest", "status", "reason"}]}` |
+| `PUT /v1/runs/{run_id}/checkpoints/{checkpoint_id}?ns=` | box | `{"parent_id", "checkpoint": {"type", "data"}, "metadata": {"type", "data"}}`, `data` is base64. 4 MB at most |
+| `PUT /v1/runs/{run_id}/checkpoints/{checkpoint_id}/writes/{task_id}?ns=` | box | `{"task_path", "writes": [{"idx", "channel", "type", "data"}]}` |
+| `GET /v1/runs/{run_id}/checkpoints?ns=&checkpoint_id=` | box | newest, or the one asked for, with its `writes`. 404 when there is none |
+| `GET /v1/approvals?status=`, `GET /v1/approvals/{approval_id}` | user | The single one adds `arguments`. Roles `approver`, `security`, own tenant |
+| `POST /v1/approvals/{approval_id}:decide` | user, role `approver` | `{"decision": "approve" or "deny", "reason"}`, reason required for deny. 409 when already decided |
+| `POST /v1/runs/{run_id}/approvals:use` | policy-service | `{"tool", "args_digest"}`, 200 `{"approval_id"}`, 409 when none is approved, unused and in time |
+| `POST /v1/runs/{run_id}:taint` | policy-service | 204. Never cleared |
+
+Checkpoints and arguments are encrypted at rest and deleted when the run ends (arguments of an
+approval stay for the audit period). They hold customer text: never log them.
+
+`GET /v1/runs/{run_id}/active` answers `{"active", "tainted"}`. policy-service marks the run before
+it lets a tool with `untrusted_output` run, so the flag cannot arrive after the text. Neither value
+may be cached for a write.
+
+## Rules
+
+policy-service fills the four docket context fields on every call and denies when it cannot:
+`tainted` from `/active`, `batch_records` from the tool's `batch_field` (a list counts its items; a
+missing or unreadable value is a denial), `pilot_group` from the run_token, `approval_ids` from
+`approvals:use`. Rules are docket's Rego in OPA. An OPA bundle that is missing or cannot be read
+denies the call; a broken new bundle leaves the old one active.
+
+## Feedback and webhooks
+
+`POST /v1/runs/{run_id}/feedback`: `{"label": "correct" or "wrong", "reason", "source": "user",
+"expert", "rule" or "judge"}`. A person may only write `user` or, with the role `expert`, `expert`.
+`GET /v1/feedback?label=&source=&agent=&since=` is the list CAT-08 and the console read.
+`POST /v1/webhooks/{github|jira}`: signature checked first, raw event stored, 202, handled by the worker.

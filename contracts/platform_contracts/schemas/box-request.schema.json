@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://platform.local/contracts/box-request.schema.json",
   "title": "BoxRequest",
-  "description": "platform-api -> runtime-controller: POST /v1/boxes. Idempotent on run_id.",
+  "description": "platform-api -> runtime-controller: POST /v1/boxes. Idempotent on run_id and attempt.",
   "type": "object",
   "required": [
     "run_id",
@@ -83,6 +83,12 @@
           "exclusiveMinimum": 0
         }
       }
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "Grows by one each time a paused run continues in a new box."
     }
   },
   "additionalProperties": false

@@ -34,3 +34,10 @@ class Approval(BaseModel):
     reason: Reason | None = None
     expires_at: AwareDatetime
     used_at: AwareDatetime | None = None
+    tenant: Annotated[str, Field(min_length=1)]
+    agent: Annotated[str, Field(min_length=1)]
+    tool_call_id: Annotated[str, Field(min_length=1)]
+    tainted: Annotated[
+        bool, Field(description='The run had read external text when it asked.')
+    ]
+    created_at: AwareDatetime
