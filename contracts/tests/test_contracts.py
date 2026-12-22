@@ -48,7 +48,7 @@ def test_field_names_are_pinned() -> None:
     }
     assert set(load_schema("run-token")["properties"]) == {
         "iss", "aud", "sub", "subject_type", "tenant", "agent", "version", "env", "run_id",
-        "chain", "pilot_group", "iat", "exp", "jti",
+        "chain", "pilot_group", "scope_ceiling", "iat", "exp", "jti",
     }
     assert set(load_schema("run")["properties"]["status"]["enum"]) == set(TRANSITIONS)
 

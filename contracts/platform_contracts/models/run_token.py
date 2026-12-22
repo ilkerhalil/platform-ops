@@ -13,6 +13,17 @@ type ChainItem = Annotated[str, Field(pattern='^[a-z][a-z0-9-]{1,62}$')]
 type PilotGroup = Annotated[str, Field(min_length=1)]
 
 
+type ScopeCeilingItem = Annotated[str, Field(min_length=1)]
+
+
+type ScopeCeiling = Annotated[
+    list[ScopeCeilingItem],
+    Field(
+        description="Child run: scopes of the calling agent's grant. The gateway allows only what is in both."
+    ),
+]
+
+
 class RunToken(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -36,3 +47,9 @@ class RunToken(BaseModel):
     iat: int
     exp: int
     jti: Annotated[str, Field(min_length=1)]
+    scope_ceiling: Annotated[
+        ScopeCeiling | None,
+        Field(
+            description="Child run: scopes of the calling agent's grant. The gateway allows only what is in both."
+        ),
+    ] = None

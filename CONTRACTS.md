@@ -251,3 +251,28 @@ run to the person, and the person's token never enters the box. Without token ex
 `/git/<owner>/<repo>.git/` at the gateway: run_token and grant, scope `repo:<owner>/<repo>`. The Git
 server, not the agent, limits a push to the branch `agent/<run_id>`; without that limit the route must
 stay off.
+
+## Agent calls agent
+
+An agent calls another one through the tool `agent.peer_call` (`{"agent", "input"}`), served by the
+peer tool server in agent-gateway. The result is external text (`untrusted_output`).
+
+1. policy-service checks the call like any other. Before it allows it, it stores the caller's scopes:
+   `POST /v1/runs/{run_id}:ceiling` `{"scopes"}`, 204, role `service`. A failure denies the call.
+2. The peer server calls `POST /v1/runs/{run_id}/children` `{"agent", "input", "call_key"}`, role
+   `service`; `run_id` is the gateway's `x-run-id`. It waits and answers like `runs?wait=`. The same
+   `call_key` gives the same child.
+3. platform-api starts the child for the same person (`sub`, `subject_type`), tenant, env and pilot
+   group, in the same trace, with `parent_run_id`, `chain` = parent's chain + agent, the parent's taint
+   and `scope_ceiling` in its run_token.
+
+- 403 `chain_too_deep` above two agents, 403 `chain_loop` for an agent already in the chain, 403
+  `caller_not_allowed` unless the child's `allowed_callers` (when set) holds both the original caller and
+  `agent:<calling agent>`, 403 `no_scope_ceiling` when step 1 did not happen, 423 when frozen.
+- policy-service allows a scope only when it is in the child's grant and in `scope_ceiling`, and gives
+  OPA that intersection.
+- A child may not call write or egress tools: 403 `child_read_only`. It cannot pause for an approval.
+- Budget: an agent with `agent.peer_call` in its tools runs with half of its budget; all its children
+  together get the other half, each at most its own budget. Seconds: what the parent has left.
+- Cancel, freeze and failure of the parent end its children. A child's cost is its own; the console
+  adds up the chain.

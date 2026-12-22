@@ -28,4 +28,8 @@ export interface RunToken {
   iat: number;
   exp: number;
   jti: string;
+  /**
+   * Child run: scopes of the calling agent's grant. The gateway allows only what is in both.
+   */
+  scope_ceiling?: string[] | null;
 }

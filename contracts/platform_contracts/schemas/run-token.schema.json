@@ -102,6 +102,23 @@
     "jti": {
       "type": "string",
       "minLength": 1
+    },
+    "scope_ceiling": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Child run: scopes of the calling agent's grant. The gateway allows only what is in both."
     }
   },
   "additionalProperties": false
