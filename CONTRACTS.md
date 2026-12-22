@@ -163,6 +163,18 @@ A write needs a person. One approval covers one call: this run, this tool, exact
 | `POST /v1/runs/{run_id}/approvals:use` | policy-service | `{"tool", "args_digest"}`, 200 `{"approval_id"}`, 409 when none is approved, unused and in time |
 | `POST /v1/runs/{run_id}:taint` | policy-service | 204. Never cleared |
 
+Checkpoint answer: `{"checkpoint_id", "parent_id", "checkpoint", "metadata", "writes": [{"task_id",
+"task_path", "idx", "channel", "type", "data"}]}`. Both PUTs answer 204, or 413 above 4 MB (before
+base64). A repeated write with `idx >= 0` keeps the first value, with `idx < 0` the last. `ns` may be empty.
+
+- `cost_usd` in `:suspend` and `/result` is the cost of this attempt; platform-api adds them up.
+- `active` is true only in status `running`. After the last decision the run stays
+  `waiting_approval` until the worker starts the next attempt.
+- `resume.decisions` holds the approvals of the last `:suspend`, status `approved` or `denied`.
+- A `:suspend` that is repeated creates no second approval.
+- `:decide` errors: 403 `self_approval`, 409 `already_decided`, 409 `approval_expired`.
+- The controller opens a new box for a higher `attempt` and never two at once for one run.
+
 Checkpoints and arguments are encrypted at rest and deleted when the run ends (arguments of an
 approval stay for the audit period). They hold customer text: never log them.
 
@@ -174,13 +186,33 @@ may be cached for a write.
 
 policy-service fills the four docket context fields on every call and denies when it cannot:
 `tainted` from `/active`, `batch_records` from the tool's `batch_field` (a list counts its items; a
-missing or unreadable value is a denial), `pilot_group` from the run_token, `approval_ids` from
-`approvals:use`. Rules are docket's Rego in OPA. An OPA bundle that is missing or cannot be read
+missing or unreadable value is a denial), `pilot_group` from the run_token, and `approval_ids`, where
+docket expects TOOL NAMES. It asks first with an empty list. When only an approval is missing it asks
+again with the tool's name, and if that is allowed it spends the approval with `approvals:use`. Rules are docket's Rego in OPA. An OPA bundle that is missing or cannot be read
 denies the call; a broken new bundle leaves the old one active.
+
+Bundle (OPS-10 builds, OPA pulls): `policy/bundle.tar.gz` in the package store, standard OPA bundle,
+signed ES256 with keyid `policy-bundle`, polled every 5 to 10 seconds. docket's Rego body stays
+unchanged; only the package line becomes `docket.<env>.<tenant>.<agent>.v<X>_<Y>_<Z>`, with every other
+character than letters, digits and `_` replaced by `_`; two names that collide fail the build.
+OPA runs beside policy-service on 127.0.0.1:8181. The one query is
+`POST /v1/data/platform/authz/decision` with `input`:
+`{"action": {"operation": "invoke_tool", "tool"}, "subject": {"tenant", "agent", "version", "scopes"},
+"context": {"env", "pilot_group", "tainted", "batch_records", "approval_ids"}}`. Result:
+`{"allow", "known", "needs_approval", "violations": [{"rule", "code"}], "policy_hash", "revision"}`;
+`rule` is the number 1 to 7. No `result`, or `known: false`, is a 503 denial.
+
+## Fleet and run lists
+
+`GET /v1/fleet?since=&until=` (default 30 days): `{"since", "until", "agents": [{"agent", "owner",
+"risk", "published_version", "runs", "completed", "failed", "cost_usd", "last_run_at",
+"last_eval_score"}]}` over all runs of the tenant. `GET /v1/runs` filters: `agent`, `status`, `version`,
+`created_from`, `created_to`, `before`, `limit`.
 
 ## Feedback and webhooks
 
 `POST /v1/runs/{run_id}/feedback`: `{"label": "correct" or "wrong", "reason", "source": "user",
-"expert", "rule" or "judge"}`. A person may only write `user` or, with the role `expert`, `expert`.
+"expert", "rule" or "judge", "error_type"?}`, error types `wrong_answer`, `missing_information`,
+`wrong_source`, `wrong_action`, `unsafe`, `other`. A person may only write `user` or, with the role `expert`, `expert`.
 `GET /v1/feedback?label=&source=&agent=&since=` is the list CAT-08 and the console read.
 `POST /v1/webhooks/{github|jira}`: signature checked first, raw event stored, 202, handled by the worker.
