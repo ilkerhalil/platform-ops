@@ -15,6 +15,7 @@ box -> agentgateway -> /mcp        tools        (run_token + x-agent-grant, poli
                     -> /registry   docket       (gateway adds the docket key)
                     -> /platform   platform-api (run_token)
                     -> /packages   package store
+                    -> /content    content store (run_token, write only)
 box -> LiteLLM -> vLLM                          (per-run key)
 box, gateway, LiteLLM, platform-api -> OTel Collector -> Langfuse
 ```
@@ -28,6 +29,7 @@ The box may reach only agentgateway, LiteLLM, the Collector and DNS.
 | runtime-controller | agent-runtime | 8403 |
 | agentgateway | agent-gateway | 8410 |
 | LiteLLM | agent-gateway | 4000 |
+| content store | platform-ops | 8404 |
 | mock MCP server | agent-catalog | 8420 |
 | docket registry | agent-registry | 8100 |
 | OTel Collector | platform-ops | 4317, 4318 |
@@ -48,7 +50,7 @@ Every non-2xx body is `{"error": {"code", "message", "status", "rule"?, "run_id"
 ## platform-api
 
 Callers authenticate with corporate OIDC tokens. Claims used: `sub`, `tenant`, `roles`
-(`viewer`, `developer`, `approver`, `security`, `service`), `client_id` for services, `groups`.
+(`viewer`, `developer`, `approver`, `security`, `expert`, `content_reader`, `service`), `client_id` for services, `groups`.
 `pilot_group` in a request must be one of the caller's `groups`.
 
 | Endpoint | Caller | Notes |
@@ -216,3 +218,21 @@ OPA runs beside policy-service on 127.0.0.1:8181. The one query is
 `wrong_source`, `wrong_action`, `unsafe`, `other`. A person may only write `user` or, with the role `expert`, `expert`.
 `GET /v1/feedback?label=&source=&agent=&since=` is the list CAT-08 and the console read.
 `POST /v1/webhooks/{github|jira}`: signature checked first, raw event stored, 202, handled by the worker.
+
+## Content
+
+Messages, tool arguments and results live in the content store, never in a trace. A span carries the
+address: `content://<run_id>/<step_id>/<part>`, part is `input`, `tools`, `output`, `arguments` or
+`result`. The store masks before it writes.
+
+| Endpoint | Caller | Notes |
+|---|---|---|
+| `PUT /v1/runs/{run_id}/steps/{step_id}/{part}` | box, as `/content/...` through the gateway | `{"items": [any JSON], "name": "<model or tool>"}`, 200 `{"ref", "digests"}`, 8 MB at most. The same content again is 200, other content 409 |
+| `GET /v1/runs/{run_id}/steps` | person with `content_reader`, own tenant | `{"steps": [{"step_id", "kind", "name", "parts", "created_at"}]}`, no content |
+| `GET /v1/runs/{run_id}/steps/{step_id}/{part}` | same | `{"ref", "items", "digests"}`. Every read is recorded, `X-Read-Reason` with it |
+
+`input` holds the whole ordered list the model saw, never only the new message. A store that cannot be
+reached does not stop a run: the step then has no address.
+platform-api offers the console `GET /v1/runs/{run_id}/content` ->
+`{"question", "sources": [{"title", "text"}], "answer"}` and passes the person's own token on;
+403 `forbidden`, 404 `content_not_found`.
