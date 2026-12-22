@@ -105,6 +105,7 @@ Services run in the namespace `platform`, boxes in `agent-runs`; NetworkPolicies
 
 Box environment: `RUN_ID`, `RUN_TOKEN`, `LLM_KEY`, `TRACEPARENT`, `PACKAGE_REF`, `PACKAGE_DIGEST`,
 `TENANT`, `AGENT`, `AGENT_VERSION`, `RUN_ENV`, `MAX_SECONDS`, `MAX_STEPS`, `BUDGET_USD`,
+`TOOL_SEARCH_OVER` (optional: above this many tools an md agent searches for them),
 `GATEWAY_URL`, `LLM_BASE_URL`, `REGISTRY_PUBLIC_KEY` (docket's JWKS), `MODEL_PRICES`,
 `OTEL_EXPORTER_OTLP_ENDPOINT`.
 The box sends the event `message_delta {"name": "heartbeat"}` every 20 seconds.
@@ -293,3 +294,17 @@ credential that only it holds (branches `console/<id>`, no merge right); CI and 
 - `POST /v1/runs/{run_id}/test-case` `{"expected_answer"}`, role `expert` → the same answer as a change: a
   draft case built from the run (CAT-08), with recorded tool results. It reads content, so it also
   needs `content_reader` and is logged as a read.
+
+## Flows
+
+A flow is a fixed order of agent and person steps, defined in `flow.yaml` (schema
+`platform_api/flow.schema.json`, directory `FLOWS_DIR`). platform-api drives it; no agent decides the order.
+
+- `POST /v1/flows/{tenant}/{flow}/runs` `{"input", "env", "pilot_group"}`, `Idempotency-Key` required, 202. 403 unless
+  the caller may call every agent of the flow.
+- `GET /v1/flow-runs?status=`, `GET /v1/flow-runs/{id}` (with its steps), `POST /v1/flow-runs/{id}:cancel`.
+- `POST /v1/flow-runs/{id}/steps/{step}:decide` `{"decision": "approve" | "reject", "comment"}`, role `approver`,
+  never the person who started the flow.
+- Status: `running`, `waiting_person`, `completed`, `failed`, `rejected`, `cancelled`, `frozen`.
+- A step is an ordinary run (trigger `flow`) for the person who started the flow. A step that receives output of
+  a tainted run starts tainted. A person who does not answer in time has not agreed: the flow ends `rejected`.
