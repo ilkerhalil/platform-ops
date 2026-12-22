@@ -48,7 +48,8 @@ Every non-2xx body is `{"error": {"code", "message", "status", "rule"?, "run_id"
 ## platform-api
 
 Callers authenticate with corporate OIDC tokens. Claims used: `sub`, `tenant`, `roles`
-(`viewer`, `developer`, `approver`, `security`, `service`), `client_id` for services.
+(`viewer`, `developer`, `approver`, `security`, `service`), `client_id` for services, `groups`.
+`pilot_group` in a request must be one of the caller's `groups`.
 
 | Endpoint | Caller | Notes |
 |---|---|---|
@@ -59,7 +60,7 @@ Callers authenticate with corporate OIDC tokens. Claims used: `sub`, `tenant`, `
 | `POST /v1/runs/{run_id}/events` | box | Body `{"events": [{"type", "ts", "data"}]}`. The server assigns `seq` |
 | `GET /v1/runs/{run_id}/input` | box | `{"input": object}` |
 | `POST /v1/runs/{run_id}/result` | box | `{"status", "result", "error", "cost_usd"}`, status is `completed`, `handed_off`, `cancelled`, `frozen` or `failed` |
-| `GET /v1/runs/{run_id}/active` | policy-service | `{"active": bool}`. False once the run is terminal |
+| `GET /v1/runs/{run_id}/active` | policy-service (OIDC token, role `service`) | `{"active": bool}`. False once the run is terminal |
 | `GET /.well-known/jwks.json` | anyone | Old and new key together during rotation |
 | `GET /v1/agents...`, `:freeze`, `:request-unfreeze`, `:unfreeze`, `GET /v1/decisions` | user | docket bridge, status codes unchanged |
 
