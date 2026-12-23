@@ -4,6 +4,9 @@ registry:
   replicas: 2
   databaseUrlSecret: agent-registry
   extraEnv:
+    # The grant key pair also signs manifests; boxes verify both with its public JWKS
+    # (CONTROLLER_REGISTRY_PUBLIC_KEY, from docket's /v1/keys).
+    - {name: SIGNING_BACKEND, value: ed25519}
     - {name: OIDC_ISSUER, value: platform-api}
     - {name: OIDC_AUDIENCE, value: docket}
     - {name: OIDC_JWKS_URL, value: "http://platform-api:8401/.well-known/jwks.json"}

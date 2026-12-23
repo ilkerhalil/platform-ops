@@ -49,5 +49,5 @@ files = ["tests", "local"]
 
 [[tool.mypy.overrides]]
 # Installed only in the image the local scripts run in.
-module = ["catalog_kit.*"]
+module = ["catalog_kit.*", "docket_runner.*"]
 ignore_missing_imports = true

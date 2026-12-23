@@ -83,6 +83,8 @@ services:
     args: [-f, /config/agentgateway.yaml]
     ports: [8410]
     fromBoxes: true
+    # SESSION_KEY: 32 random bytes in hex, the same for all replicas.
+    envSecret: agentgateway-env
     env:
       OTLP_HOST: otel-collector:4318
       PLATFORM_URL: http://platform-api:8401

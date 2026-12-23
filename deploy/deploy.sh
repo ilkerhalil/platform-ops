@@ -22,7 +22,7 @@ kubectl label namespace agent-runs pod-security.kubernetes.io/enforce=restricted
 
 missing=0
 for secret in platform-api platform-api-keys policy-service policy-service-token \
-    docket-grant-public-keys agentgateway-keys litellm otel-collector platform-metrics \
+    docket-grant-public-keys agentgateway-keys agentgateway-env litellm otel-collector platform-metrics \
     agent-registry; do
   kubectl -n platform get secret "$secret" > /dev/null 2>&1 || { echo "secret $secret" >&2; missing=1; }
 done
@@ -51,14 +51,11 @@ helm upgrade --install platform "$deploy/helm/platform" -n platform \
 helm upgrade --install langfuse langfuse --repo https://langfuse.github.io/langfuse-k8s \
   --version 1.5.41 -n langfuse --create-namespace -f "$deploy/langfuse/values.yaml"
 
-# runtime-controller and the box NetworkPolicy come from agent-runtime, which still calls the two
-# namespaces agent-boxes and agent-platform; the names of OPS-04 are put in here.
+# runtime-controller and the box NetworkPolicy come from agent-runtime; only the images are set.
 runtime() {
-  sed -e 's/agent-boxes/agent-runs/g' -e 's/agent-platform/platform/g' \
-    -e "s|image: agent-runtime-controller|image: $(image controller)|" \
+  sed -e "s|image: agent-runtime-controller|image: $(image controller)|" \
     -e "s|value: agent-runtime-box|value: $(image box)|" "$siblings/agent-runtime/deploy/$1"
 }
 runtime namespace.yaml | apply
 runtime networkpolicy.yaml | apply
 runtime controller.yaml | apply
-kubectl -n agent-runs set env deployment/runtime-controller CONTROLLER_NAMESPACE=agent-runs

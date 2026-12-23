@@ -113,7 +113,9 @@ services:
     environment: *platform-env
     env_file: *platform-env-file
     volumes: *platform-volumes
-    depends_on: *migrated
+    depends_on:
+      platform-migrate: {condition: service_completed_successfully}
+      litellm-teams: {condition: service_completed_successfully}
     mem_limit: 256m
 
   policy-service:
@@ -187,7 +189,9 @@ services:
     env_file: [{path: .state/litellm.env, required: false}]
     environment:
       VLLM_API_BASE: ${VLLM_API_BASE:-http://stubs:8000/v1}
-      VLLM_API_KEY: unused
+      VLLM_API_KEY: ${VLLM_API_KEY:-unused}
+      # Read by agent-gateway/llm/config.yaml once it takes the model name from here.
+      VLLM_MODEL: ${VLLM_MODEL:-hosted_vllm/kurum-ici-llm-2026-09}
       DOCKET_URL: http://docket:8100
       OTEL_EXPORTER: otlp_http
       OTEL_ENDPOINT: http://otel-collector:4318
@@ -234,7 +238,7 @@ services:
   # Built here, run in k3s: `docker compose --profile images build`.
   controller-image:
     profiles: [images]
-    image: platform-local/runtime-controller
+    image: platform-local/runtime-controller:e2e
     build: &runtime-build
       context: ../../agent-runtime
       target: controller
@@ -245,7 +249,7 @@ services:
 
   box-image:
     profiles: [images]
-    image: platform-local/agent-box
+    image: platform-local/agent-box:e2e
     build:
       <<: *runtime-build
       target: box
