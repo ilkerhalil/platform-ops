@@ -291,12 +291,15 @@ credential that only it holds (branches `console/<id>`, no merge right); CI and 
   `[{"name", "status", "url"}]`.
 - `GET /v1/catalog/agents/{agent}/files` → the editable files on the main branch; `GET /v1/catalog/tools`
   → name, description, kind and data class of each tool definition.
+- The test of a skill, `evals/skills/<skill>.yaml`, may be part of a change when `<skill>` is one of the agent's own
+  skills, `agents/<agent>/skills/<skill>/`, after the change. A shared skill of `skills/` stays closed.
 - A test case never holds real customer data, and masking alone does not ensure that: it removes numbers, not
   names or stories. So it takes two steps, both role `expert` and `content_reader`:
   `GET /v1/runs/{run_id}/test-case` → the draft built from the run (CAT-08), logged as a content read, stored
   nowhere. The expert rewrites question and tool data with invented values and writes the expected answer.
-  `POST /v1/runs/{run_id}/test-case` `{"case", "invented_data": true}` → a change as above. 422 without the
-  confirmation, without an expected answer, or while the question or a text of the tool data is still the original.
+  `POST /v1/runs/{run_id}/test-case` `{"case", "checks": [...], "invented_data": true}` → a change as above, with
+  the checks (the forms of agent-catalog's checks.yaml, at least one) under the case in `checks.yaml`, so that CI
+  can judge it. 422 without the confirmation, without a valid check, without an expected answer, or while the question or a text of the tool data is still the original.
 
 ## Flows
 
