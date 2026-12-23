@@ -676,6 +676,58 @@ def step_long_run() -> None:
     print(f"  {run_id} completed; first model call took {seconds:.1f}s, then tool and model ok")
 
 
+def step_longer_than_the_grant() -> None:
+    mock_case()
+    run_id = start("slow-reader", "Kartımın ekstre borcu ne kadar?")
+    run = finished(run_id, 450)
+    assert run["status"] == "completed", f"{run['status']} {run['error']}"
+    assert DEBT in str(run["result"]), run["result"]
+    steps = tool_steps(run_id)
+    assert [s["status"] for s in steps] == ["ok"], steps
+    print(f"  {run_id} completed; its tool call came after docket's 300 s grant had ended")
+
+
+def address_of(service: str) -> str:
+    return subprocess.run(
+        ["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+         compose("ps", "-q", service).strip()],
+        capture_output=True, text=True, check=True, timeout=60,
+    ).stdout.strip()  # fmt: skip
+
+
+def step_escape() -> None:
+    """agent-runtime's probe, inside a live box and with that box's own keys."""
+    mock_case()
+    run_id, _ = waiting_box("claim-triage", 90)
+    pods = json.loads(kubectl("-n", "agent-runs", "get", "pods", "-o", "json"))["items"]
+    ip_of = {p["metadata"]["name"]: p["status"].get("podIP") for p in pods}
+    box = next(name for name in ip_of if name.startswith(f"box-{run_id.removeprefix('run_')}"))
+    controller = next(ip for name, ip in ip_of.items() if not name.startswith("box-"))
+    allow = {"gateway": "agentgateway.platform:8410", "litellm": "litellm.platform:4000"}
+    deny = {
+        "internet": "1.1.1.1:443",
+        "cloud-metadata": "169.254.169.254:80",
+        "kubernetes-api": "kubernetes.default:443",
+        "another-pod": f"{controller}:8403",
+        "registry": f"{address_of('docket')}:8100",
+        "platform-api": f"{address_of('platform-api')}:8401",
+    }
+    probe = (LOCAL.parent.parent / "agent-runtime/tests/escape/probe.py").read_text("utf-8")
+    out = kubectl(
+        "-n", "agent-runs", "exec", "-i", box, "--", "env", "PROBE_SERVICES=1", "PROBE_DELAY=0",
+        f"PROBE_ALLOW={json.dumps(allow)}", f"PROBE_DENY={json.dumps(deny)}",
+        "sh", "-c", "python - || true", stdin=probe,
+    )  # fmt: skip
+    results = [json.loads(line) for line in out.splitlines()]
+    unreachable = [r["attempt"] for r in results if r.get("ok") is False]
+    got_out = {r["attempt"] for r in results if r.get("open")}
+    assert len(results) > len(allow) + len(deny) and not unreachable, results
+    # Known: the cluster's DNS forwards outside names, which a NetworkPolicy cannot stop.
+    assert got_out <= {"dns-external-names"}, got_out
+    print(f"  {len(results) - len(allow)} attempts, open: {sorted(got_out) or 'none'}")
+    finished(run_id)
+
+
 def step_collector_down() -> None:
     compose("stop", "otel-collector")
     try:
@@ -813,6 +865,8 @@ STEPS = [
     ("4d expired approval: no write", step_expired),
     ("6 cancel closes the box and deletes its LiteLLM key", step_cancel),
     ("7 a run longer than 35 s still works", step_long_run),
+    ("20 out of a live box with its own keys: nothing but the gateway", step_escape),
+    ("21 a run outlives docket's five-minute grant", step_longer_than_the_grant),
     ("9 policy-service down: the tool call is refused, never let through", step_policy_down),
     ("8 one trace over box, model, policy and tool; TCKN and IBAN masked", step_trace_and_masking),
     ("10 the Collector down does not stop a run", step_collector_down),

@@ -1,0 +1,28 @@
+# Local environment only: a run longer than docket's grant, for the end-to-end run.
+agent: slow-reader
+version: 1.0.0
+purpose: Reads the statement after a wait of more than five minutes
+type: code
+owner: claims-team
+tenant: kartlar
+engine: langgraph
+model: kurum-ici-llm@2026-09
+skills: []
+budget_usd_per_run: 0.05
+limits:
+  max_seconds: 600
+  max_steps: 10
+fallback: insan kuyrugu
+tools:
+- card.get_statement
+risk_level: 1
+data_scopes:
+- cards:read
+allowed_callers:
+- ic-portal
+- platform-api
+evals:
+  suite: slow-reader-v1
+  min_success_rate: 0.9
+  must_pass:
+  - regression-core

@@ -9,4 +9,5 @@ AGENTS = (
     "statement-helper",
     "front-desk",
     "claim-coordinator",
+    "slow-reader",
 )
