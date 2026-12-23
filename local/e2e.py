@@ -825,7 +825,7 @@ def step_freeze() -> None:
             freezing = pool.submit(httpx.post, f"{agent}:freeze", headers=developer,
                                    json={"reason": "e2e"}, timeout=30)  # fmt: skip
             while (cut := call()).status_code == 200 and time.monotonic() - sent < 6:
-                time.sleep(0.05)
+                time.sleep(0.12)  # 60 calls a minute are allowed
             seconds = time.monotonic() - sent
             frozen = freezing.result()
         assert frozen.status_code == 200, f"freeze: {frozen.status_code} {frozen.text}"
@@ -849,6 +849,36 @@ def step_freeze() -> None:
     assert other.status_code == 200, f"second person: {other.status_code} {other.text}"
     print(f"  {run_id} frozen, Job gone, next invoke 423, own unfreeze 409 "
           f"{own.json()['error']['code']}, second person 200")  # fmt: skip
+
+
+def step_tool_freeze() -> None:
+    """One tool closed for one agent: its run goes on without it, other agents keep the tool."""
+    mock_case()
+    tool = "card.get_statement"
+    scope = {"tenant": TENANT, "name": "claim-triage", "scope_type": "tool", "scope_value": tool}
+
+    def docket(action: str, headers: dict[str, str], **kwargs: Any) -> Any:
+        url = f"{DOCKET}/v1/freezes{action}"
+        return httpx.post(url, headers=headers, timeout=20, **kwargs).raise_for_status().json()
+
+    officer = docket_headers()
+    owner = {"Authorization": f"Bearer {secret_of('publish', 'REGISTRY_API_KEY')}"}
+    docket("", officer, json=scope | {"reason": "e2e"})
+    try:
+        time.sleep(6)  # policy-service reads the list every 5 seconds
+        run = finished(start("claim-triage", "Ekstre borcum?"))
+        [step] = tool_steps(run["run_id"])[:1]
+        assert run["status"] == "completed", f"{run['status']} {run['error']}"
+        assert (step["status"], step["summary"]) == ("frozen", "tool_frozen 6"), step
+        assert mock_calls()["calls"] == [], "the frozen tool was reached"
+        other = finished(start("statement-summary", "Ekstremi özetle"))
+        assert other["status"] == "completed", other["error"]
+        assert tool_steps(other["run_id"])[0]["status"] == "ok"
+    finally:
+        asked = docket(":request-unfreeze", owner, json=scope)
+        docket(":unfreeze", officer, params={"tenant": TENANT, "request_id": asked["request_id"]})
+    print(f"  {tool} closed for claim-triage: {run['run_id']} completed without it; "
+          "statement-summary still used it; two people opened it again")  # fmt: skip
 
 
 STEPS = [
@@ -875,6 +905,7 @@ STEPS = [
     ("17 workspace: push only to agent/<run_id>", step_workspace),
     ("19 an agent asks another; the callee never has more than the caller", step_agent_calls_agent),
     ("18 a docket change reaches OPA by itself", step_bundle_follows_docket),
+    ("22 one frozen tool is closed for one agent, the rest goes on", step_tool_freeze),
     ("5 freeze stops a long run; 423; unfreeze needs a second person", step_freeze),
 ]
 
