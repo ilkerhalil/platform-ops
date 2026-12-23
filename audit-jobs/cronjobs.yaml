@@ -1,0 +1,87 @@
+# The daily jobs (OPS-12), for the namespace `platform`. deploy/render.sh puts the digest-pinned
+# image (`auditJobs` in images-<env>.yaml) in place of IMAGE. The Secrets come from the vault, the
+# catalog volume holds a checkout of agent-catalog's main branch, and the ConfigMap
+# `audit-expected` holds manifests.yaml (deploy/render.sh <env>) and images.yaml (images-<env>.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: audit-drift, namespace: platform}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: audit-drift-pods}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: audit-drift, namespace: platform}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: audit-drift-pods}
+subjects: [{kind: ServiceAccount, name: audit-drift, namespace: platform}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: audit-drift, namespace: agent-runs}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: audit-drift-pods}
+subjects: [{kind: ServiceAccount, name: audit-drift, namespace: platform}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: audit-drift, namespace: platform}
+spec:
+  schedule: "15 5 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: audit-drift}
+        spec:
+          serviceAccountName: audit-drift
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001}
+          containers:
+            - name: drift
+              image: IMAGE
+              command: [audit-jobs, drift]
+              env:
+                - {name: AUDIT_DOCKET_URL, value: "http://docket-registry:8100"}
+                - {name: AUDIT_DOCKET_KEY_FILE, value: /keys/docket.key}
+                - {name: AUDIT_CATALOG_DIR, value: /catalog}
+                - {name: AUDIT_MANIFESTS, value: /expected/manifests.yaml}
+                - {name: AUDIT_IMAGES_FILE, value: /expected/images.yaml}
+              volumeMounts:
+                - {name: keys, mountPath: /keys, readOnly: true}
+                - {name: catalog, mountPath: /catalog, readOnly: true}
+                - {name: expected, mountPath: /expected, readOnly: true}
+              resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 256Mi}}
+          volumes:
+            - {name: keys, secret: {secretName: audit-jobs-keys}}
+            - {name: catalog, persistentVolumeClaim: {claimName: agent-catalog-checkout}}
+            - {name: expected, configMap: {name: audit-expected}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: audit-archive, namespace: platform}
+spec:
+  schedule: "45 1 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: audit-archive}
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001}
+          containers:
+            - name: archive
+              image: IMAGE
+              command: [audit-jobs, archive]
+              # docket's DATABASE_URL, REGISTRY_SIGNING_KEY (or its signing keys) and WORM_S3_*.
+              envFrom: [{secretRef: {name: audit-archive}}]
+              resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 512Mi}}

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "audit-jobs"
+version = "0.1.0"
+description = "Daily jobs: drift between Git, docket and the cluster; the docket audit archive"
+requires-python = ">=3.12"
+dependencies = ["agent-catalog", "docket-server", "httpx>=0.27", "pyyaml>=6"]
+
+[project.scripts]
+audit-jobs = "audit_jobs.__main__:main"
+
+[dependency-groups]
+dev = ["boto3>=1.35", "mypy>=1.13", "pytest>=8.3", "ruff>=0.7", "types-pyyaml"]
+
+[tool.uv]
+# Only catalog_kit.digest is used (how a package digest is computed); not the eval pipeline.
+dependency-metadata = [{ name = "agent-catalog", version = "0.2.0", requires-dist = ["pyyaml"] }]
+
+[tool.uv.sources]
+agent-catalog = { path = "../../agent-catalog" }
+docket-sdk = { path = "../../agent-registry-sdk" }
+docket-server = { path = "../../agent-registry" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["audit_jobs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+strict = true
+packages = ["audit_jobs"]
+
+[[tool.mypy.overrides]]
+module = ["catalog_kit.*", "boto3.*"]
+ignore_missing_imports = true
+follow_untyped_imports = true
