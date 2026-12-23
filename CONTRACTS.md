@@ -291,9 +291,12 @@ credential that only it holds (branches `console/<id>`, no merge right); CI and 
   `[{"name", "status", "url"}]`.
 - `GET /v1/catalog/agents/{agent}/files` → the editable files on the main branch; `GET /v1/catalog/tools`
   → name, description, kind and data class of each tool definition.
-- `POST /v1/runs/{run_id}/test-case` `{"expected_answer"}`, role `expert` → the same answer as a change: a
-  draft case built from the run (CAT-08), with recorded tool results. It reads content, so it also
-  needs `content_reader` and is logged as a read.
+- A test case never holds real customer data, and masking alone does not ensure that: it removes numbers, not
+  names or stories. So it takes two steps, both role `expert` and `content_reader`:
+  `GET /v1/runs/{run_id}/test-case` → the draft built from the run (CAT-08), logged as a content read, stored
+  nowhere. The expert rewrites question and tool data with invented values and writes the expected answer.
+  `POST /v1/runs/{run_id}/test-case` `{"case", "invented_data": true}` → a change as above. 422 without the
+  confirmation, without an expected answer, or while the question or a text of the tool data is still the original.
 
 ## Flows
 
