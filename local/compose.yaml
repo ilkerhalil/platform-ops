@@ -1,8 +1,8 @@
 # The platform on one machine (OPS-03). Use it through the Makefile: `make e2e`.
 # Keys and passwords are generated into .state/ and are worth nothing outside this machine.
 # runtime-controller and the boxes run in the k3s container; cluster.py deploys them there.
-# Real parts everywhere; stubs.py only stands for the model, the corporate OIDC, Jira, GitHub and
-# Langfuse, and git_server.py for the team's Git server.
+# Real parts everywhere; stubs.py only stands for the model, the corporate OIDC, Jira, GitHub,
+# a place for traces without Elasticsearch, and git_server.py for the team's Git server.
 name: platform-local
 
 # Fixed addresses for what pods in k3s reach: they go into Endpoints and NetworkPolicy.
@@ -22,7 +22,7 @@ services:
       - ./databases.sql:/docker-entrypoint-initdb.d/databases.sql:ro
       - postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "psql -U platform -d langfuse -h 127.0.0.1 -c 'select 1'"]
+      test: ["CMD-SHELL", "psql -U platform -d bundler -h 127.0.0.1 -c 'select 1'"]
       interval: 3s
       retries: 30
     mem_limit: 384m
@@ -147,6 +147,7 @@ services:
       POLICY_TOOLS_DIR: /tools
       # What each tool server offers now, against the schema_hash docket approved.
       POLICY_TOOL_LIST_URLS: '["http://agentgateway:8411/tools","http://agentgateway:8411/devtools","http://agentgateway:8411/peer"]'
+      POLICY_TOOL_CALLS_PER_MINUTE: "60"
       POLICY_SCHEMA_INTERVAL: "5"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
@@ -238,9 +239,9 @@ services:
       retries: 40
     mem_limit: 192m
 
-  # The trace of one run in three levels (OPS-09): `make up LANGFUSE=1`.
+  # The trace of one run in three levels (OPS-09): `make up ELASTIC=1`.
   trace-reader:
-    profiles: [langfuse]
+    profiles: [elastic]
     image: platform-local/trace-reader
     build:
       context: ../trace-reader
@@ -252,7 +253,8 @@ services:
       TRACE_OIDC_JWKS_URL: http://stubs:8000/jwks.json
       TRACE_PLATFORM_API_URL: http://platform-api:8401
       TRACE_CONTENT_URL: http://content-store:8404
-      TRACE_LANGFUSE_URL: http://langfuse-web:3000
+      TRACE_ELASTIC_URL: http://elasticsearch:9200
+    depends_on: {elastic-setup: {condition: service_completed_successfully}}
     ports: ["127.0.0.1:8405:8405"]
     mem_limit: 128m
 
@@ -333,7 +335,6 @@ services:
       GIT_HOST: git:8080
       GIT_KEY_FILE: /keys/git.key
       PACKAGES_HOST: package-store:80
-      TOOL_CALLS_PER_MINUTE: "60"
     volumes:
       - ../../agent-gateway/tools/agentgateway.yaml:/config.yaml:ro
       - ./.state/gateway:/keys:ro
@@ -375,7 +376,7 @@ services:
     image: *collector-image
     env_file: [{path: .state/collector.env, required: false}]
     environment:
-      LANGFUSE_OTLP_ENDPOINT: ${LANGFUSE_OTLP_ENDPOINT:-http://stubs:8000}
+      ELASTIC_URL: ${ELASTIC_URL:-http://stubs:8000}
     volumes:
       - ../otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
     ports: ["127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
@@ -470,85 +471,71 @@ services:
     ports: ["127.0.0.1:3001:3000"]
     mem_limit: 300m
 
-  # --- profile langfuse (OPS-03, OPS-06): `make up LANGFUSE=1`, needs about 4 GB free ---------
-  langfuse-web:
-    profiles: [langfuse]
-    image: langfuse/langfuse:3@sha256:314f4d79d6761299e4299dc646943f01bfabbc1daff286ab818245549aa5e9d6
-    env_file: &langfuse-env-file [{path: .state/langfuse.env, required: false}]
-    environment: &langfuse-env
-      NEXTAUTH_URL: http://localhost:3000
-      TELEMETRY_ENABLED: "false"
-      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
-      CLICKHOUSE_URL: http://clickhouse:8123
-      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
-      CLICKHOUSE_USER: langfuse
-      CLICKHOUSE_CLUSTER_ENABLED: "false"
-      REDIS_HOST: redis
-      REDIS_PORT: "6379"
-      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
-      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
-      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
-      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
-      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
-      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
-      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
-      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
-      LANGFUSE_INIT_ORG_ID: local
-      LANGFUSE_INIT_PROJECT_ID: local
-      LANGFUSE_INIT_USER_EMAIL: admin@local.test
-      LANGFUSE_INIT_USER_NAME: admin
-      HOSTNAME: 0.0.0.0
-      NODE_OPTIONS: --max-old-space-size=1536
-    ports: ["127.0.0.1:3000:3000"]
-    depends_on: &langfuse-needs
-      postgres: {condition: service_healthy}
-      clickhouse: {condition: service_healthy}
-      redis: {condition: service_started}
-      minio: {condition: service_started}
+  # --- profile elastic (OPS-05, OPS-06): `make up ELASTIC=1`, needs about 2.5 GB beside k3s -------
+  # Free Basic licence, security on. Plain HTTP: it never leaves this machine.
+  elasticsearch:
+    profiles: [elastic]
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.4.6@sha256:6650a69591cddfb3afc1a586ce3796c5c0099852d8429fe13e71ec18e0150135
+    env_file: [{path: .state/elasticsearch.env, required: false}]
+    environment:
+      discovery.type: single-node
+      xpack.license.self_generated.type: basic
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.ml.enabled: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["127.0.0.1:9200:9200"]
+    volumes: [elastic:/usr/share/elasticsearch/data]
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/public/health"]
+      test: ["CMD-SHELL", "curl -sf -u \"elastic:$$ELASTIC_PASSWORD\" http://127.0.0.1:9200/_cluster/health"]
+      interval: 5s
+      retries: 60
+    mem_limit: 1200m
+
+  kibana:
+    profiles: [elastic]
+    image: docker.elastic.co/kibana/kibana:9.4.6@sha256:9cf14dae746aa808f7233299b856cd0ae275c2418607b1cc7ee23771fe324cad
+    env_file: [{path: .state/kibana.env, required: false}]
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      ELASTICSEARCH_USERNAME: kibana_system
+      TELEMETRY_OPTIN: "false"
+      TELEMETRY_ALLOWCHANGINGOPTINSTATUS: "false"
+      NODE_OPTIONS: --max-old-space-size=700
+    ports: ["127.0.0.1:5601:5601"]
+    depends_on: {elasticsearch: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:5601/api/status"]
       interval: 5s
       retries: 90
-    mem_limit: 2000m
+    mem_limit: 1200m
 
-  langfuse-worker:
-    profiles: [langfuse]
-    image: langfuse/langfuse-worker:3@sha256:02c87eda9a9c6be5b3bf9a78041db86f06bad568d9dd434be3b3c1159f8d0579
-    env_file: *langfuse-env-file
-    environment: *langfuse-env
-    depends_on: *langfuse-needs
-    mem_limit: 800m
+  # Passwords, then what a company cluster gets too: deploy/elastic/setup.py.
+  elastic-setup:
+    profiles: [elastic]
+    image: *python
+    command: ["python", "-B", "/local/elastic_setup.py"]
+    env_file: [{path: .state/elastic-setup.env, required: false}]
+    environment: {ELASTIC_URL: "http://elasticsearch:9200", KIBANA_URL: "http://kibana:5601"}
+    volumes:
+      - ./elastic_setup.py:/local/elastic_setup.py:ro
+      - ../deploy/elastic:/deploy/elastic:ro
+    depends_on: {elasticsearch: {condition: service_healthy}}
+    mem_limit: 128m
 
-  clickhouse:
-    profiles: [langfuse]
-    image: clickhouse/clickhouse-server:25.8@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
-    env_file: [{path: .state/clickhouse.env, required: false}]
-    volumes: [clickhouse:/var/lib/clickhouse]
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"]
-      interval: 3s
-      retries: 40
-    mem_limit: 1500m
-
-  redis:
-    profiles: [langfuse]
-    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-    env_file: [{path: .state/redis.env, required: false}]
-    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory-policy noeviction"]
-    mem_limit: 192m
-
-  # Objects of content-store, and of Langfuse when it runs.
+  # Objects of content-store.
   minio:
     image: cgr.dev/chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b
     env_file: [{path: .state/minio.env, required: false}]
     entrypoint: ["sh", "-c"]
-    command: ["mkdir -p /data/langfuse && exec minio server /data"]
+    command: ["mkdir -p /data && exec minio server /data"]
     volumes: [minio:/data]
     mem_limit: 256m
 
 volumes:
   store: {}
   postgres: {}
-  clickhouse: {}
+  elastic: {}
   minio: {}
   ollama: {}

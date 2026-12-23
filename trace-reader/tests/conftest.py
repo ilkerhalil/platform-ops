@@ -1,4 +1,4 @@
-"""One stub server for everything the reader talks to; Langfuse answers are recorded ones."""
+"""One stub server for everything the reader talks to; Elasticsearch answers are recorded ones."""
 
 import json
 import threading
@@ -22,7 +22,7 @@ from trace_reader.api import create_app
 from trace_reader.auth import OidcVerifier
 from trace_reader.content import HttpContentStore
 from trace_reader.reader import TraceReader
-from trace_reader.source import LangfuseSource
+from trace_reader.source import ElasticSource
 
 RECORDED = Path(__file__).parent / "recorded"
 BY_RUN = {s.run_id: s for s in ALL}
@@ -30,6 +30,7 @@ BY_TRACE = {s.trace_id: s for s in ALL}
 CONTENT = {ref: items for s in ALL for ref, items in s.content.items()}
 ISSUER, AUDIENCE = "local-idp", "platform-api"
 KEY = ec.generate_private_key(ec.SECP256R1())
+INDEX, AUTHORIZATION = "traces-agents.otel-default", "ApiKey c3ludGhldGlj"
 
 
 def token(
@@ -47,6 +48,7 @@ class Backend:
     url: str = ""
     reads: list[tuple[str, str, str]] = field(default_factory=list)  # ref, token, reason
     down: set[str] = field(default_factory=set)
+    searches: int = 0
 
 
 def _claims(request: Request) -> dict[str, Any]:
@@ -59,14 +61,23 @@ def stubs(state: Backend) -> Starlette:
         key = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(KEY.public_key()))
         return JSONResponse({"keys": [key | {"kid": "k1", "use": "sig"}]})
 
-    async def langfuse(request: Request) -> Response:
-        scenario = BY_TRACE.get(request.path_params["trace_id"])
-        if "langfuse" in state.down:
-            return Response(status_code=500)
-        if scenario is None:
-            return Response(status_code=404)
-        body = (RECORDED / f"{scenario.key}.json").read_bytes()
-        return Response(body, media_type="application/json")
+    async def search(request: Request) -> Response:
+        """Elasticsearch's _search over one recorded trace, with its paging."""
+        assert request.path_params["index"] == INDEX
+        assert request.headers["authorization"] == AUTHORIZATION
+        assert request.query_params["allow_partial_search_results"] == "false"
+        if "elastic" in state.down:
+            return Response(status_code=503)
+        state.searches += 1
+        query = await request.json()
+        [condition] = query["query"]["bool"]["filter"]
+        scenario = BY_TRACE.get(condition["term"]["trace_id"])
+        hits = []
+        if scenario is not None:
+            hits = json.loads((RECORDED / f"{scenario.key}.json").read_text())["hits"]["hits"]
+        if after := query.get("search_after"):
+            hits = [hit for hit in hits if hit["sort"] > after]
+        return JSONResponse({"timed_out": False, "hits": {"hits": hits[: query["size"]]}})
 
     async def run(request: Request) -> Response:
         """platform-api's GET /v1/runs/{run_id}: 404 for another tenant."""
@@ -108,7 +119,7 @@ def stubs(state: Backend) -> Starlette:
     return Starlette(
         routes=[
             Route("/jwks.json", jwks),
-            Route("/api/public/traces/{trace_id}", langfuse),
+            Route("/{index}/_search", search, methods=["POST"]),
             Route("/v1/runs/{run_id}", run),
             Route("/v1/runs/{run_id}/steps/{step_id}/{part}", content),
         ]
@@ -140,13 +151,16 @@ def _backend() -> Iterator[Backend]:
 def backend(_backend: Backend) -> Backend:
     _backend.reads.clear()
     _backend.down.clear()
+    _backend.searches = 0
     return _backend
 
 
 @pytest.fixture(scope="session")
 def api(_backend: Backend) -> Iterator[str]:
     reader = TraceReader(
-        LangfuseSource(_backend.url, "pk", "sk"), _backend.url, HttpContentStore(_backend.url)
+        ElasticSource(_backend.url, AUTHORIZATION, INDEX),
+        _backend.url,
+        HttpContentStore(_backend.url),
     )
     verifier = OidcVerifier(ISSUER, AUDIENCE, f"{_backend.url}/jwks.json")
     yield from serve(create_app(reader, verifier))

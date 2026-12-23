@@ -1,4 +1,5 @@
 # The one place where traces are renamed, masked and forwarded (OPS-05).
+# Detailed traces go to Elasticsearch; dynatrace.yaml, loaded beside this file, adds Dynatrace.
 # Only traces come in; logs and metrics sent to these ports are refused.
 extensions:
   health_check: {endpoint: "0.0.0.0:13133"}
@@ -20,6 +21,12 @@ processors:
     error_mode: propagate
     trace_conditions:
       - Len(span.links) > 0
+
+  # Elasticsearch would file every span event as a log record of its own. Ours hold a name only.
+  filter/events:
+    error_mode: propagate
+    trace_conditions:
+      - spanevent.name != nil
 
   transform:
     # A statement that fails drops the batch: unmasked data is never passed on.
@@ -98,9 +105,6 @@ processors:
           - replace_pattern(span.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
           - replace_pattern(span.name, "(^|[^0-9a-fA-F])(?:(?i:TR)\\d{2}(?:[ -]?\\d){22}|(?:(?:\\+|00)?90[ .-]?)?0?\\(?5\\d{2}\\)?[ .-]?\\d{3}[ .-]?\\d{2}[ .-]?\\d{2}|\\d(?:[ -]?\\d){12,18}|[1-9]\\d{10})($$|[^0-9a-fA-F])", "$${1}[MASKED]$${2}")
           - replace_pattern(span.name, "(?i:bearer)[ :=_-]*[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*|sk-[A-Za-z0-9_-]{8,}", "[SECRET]")
-          - set(span.attributes["langfuse.session.id"], span.attributes["gen_ai.conversation.id"]) where span.attributes["gen_ai.conversation.id"] != nil
-          - set(span.attributes["langfuse.trace.metadata.agent_name"], span.attributes["gen_ai.agent.name"]) where span.attributes["gen_ai.agent.name"] != nil
-          - set(span.attributes["langfuse.trace.metadata.agent_version"], span.attributes["gen_ai.agent.version"]) where span.attributes["gen_ai.agent.version"] != nil
       - statements:
           # Exception text and the like: no event attribute is needed, so none is kept.
           - delete_matching_keys(spanevent.attributes, ".*")
@@ -159,9 +163,6 @@ processors:
       - error.type
       - platform.policy.rule
       - platform.cost.usd
-      - langfuse.session.id
-      - langfuse.trace.metadata.agent_name
-      - langfuse.trace.metadata.agent_version
       - service.name
       - service.version
       - deployment.environment.name
@@ -188,14 +189,25 @@ connectors:
       - name: platform.policy.rule
 
 exporters:
-  otlp_http/langfuse:
-    endpoint: ${env:LANGFUSE_OTLP_ENDPOINT}
+  # Self-managed Elasticsearch takes the exporter's bulk requests directly, with its built-in
+  # OpenTelemetry templates (8.16+): no APM Server or other component in between.
+  elasticsearch:
+    endpoint: ${env:ELASTIC_URL}
     headers:
-      Authorization: ${env:LANGFUSE_AUTH_HEADER}
-      x-langfuse-ingestion-version: "4"
-    # Bounded: when Langfuse is down, old data is dropped and senders are never held back.
-    sending_queue: {enabled: true, queue_size: 2000}
-    retry_on_failure: {enabled: true, max_elapsed_time: 300s}
+      Authorization: ${env:ELASTIC_AUTHORIZATION}
+    traces_index: ${env:ELASTIC_TRACES_INDEX:-traces-agents.otel-default}
+    tls:
+      ca_file: ${env:ELASTIC_CA_FILE:-}
+    mapping: {allowed_modes: [otel]}
+    # Bounded: when Elasticsearch is down, spans are dropped and senders are never held back.
+    # Counted in spans, so that a full queue cannot use up the memory other exporters need.
+    sending_queue:
+      enabled: true
+      sizer: items
+      queue_size: 20000
+      num_consumers: 4
+      batch: {flush_timeout: 2s, sizer: items, min_size: 1000, max_size: 2000}
+    retry: {enabled: true, max_retries: 10, initial_interval: 1s, max_interval: 30s}
   prometheus:
     endpoint: "0.0.0.0:8889"
 
@@ -204,8 +216,8 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, filter/links, transform, redaction, batch]
-      exporters: [otlp_http/langfuse, span_metrics]
+      processors: [memory_limiter, filter/links, filter/events, transform, redaction, batch]
+      exporters: [elasticsearch, span_metrics]
     metrics:
       receivers: [span_metrics]
       processors: [memory_limiter]

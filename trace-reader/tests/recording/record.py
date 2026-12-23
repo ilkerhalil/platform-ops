@@ -1,9 +1,8 @@
-"""Send the synthetic runs through the real Collector and save what Langfuse answers.
+"""Send the synthetic runs through the real Collector and save what Elasticsearch answers.
 
 Run by record.sh, inside the compose network. Standard library only.
 """
 
-import base64
 import hashlib
 import json
 import os
@@ -18,10 +17,8 @@ sys.path.insert(0, "/trace-reader/tests")
 from scenarios import ALL, Scenario, Sent  # noqa: E402
 
 OUT = Path("/trace-reader/tests/recorded")
-AUTH = (
-    "Basic "
-    + base64.b64encode(f"{os.environ['PUBLIC_KEY']}:{os.environ['SECRET_KEY']}".encode()).decode()
-)
+AUTH = os.environ["ELASTIC_ADMIN_AUTHORIZATION"]
+SEARCH = "http://elasticsearch:9200/traces-agents.otel-default/_search"
 
 
 def _value(value: Any) -> dict[str, Any]:
@@ -41,7 +38,7 @@ def _attributes(values: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def payload(scenario: Scenario, begin: int) -> dict[str, Any]:
-    # Langfuse keys an observation by its span id, so ids must differ between traces too.
+    # Ids differ between traces too, as real ones do.
     def span_id(number: int) -> str:
         return hashlib.sha256(f"{scenario.trace_id} {number}".encode()).hexdigest()[:16]
 
@@ -101,22 +98,32 @@ def main() -> None:
         (OUT / f"{scenario.key}.sent.json").write_bytes(data)
     deadline = time.monotonic() + 150
     for scenario in ALL:
+        query = {
+            "query": {"bool": {"filter": [{"term": {"trace_id": scenario.trace_id}}]}},
+            "sort": [{"@timestamp": "asc"}, {"span_id": "asc"}],
+            "size": 500,
+            "fields": [{"field": "@timestamp", "format": "strict_date_optional_time_nanos"}],
+        }
         while True:
             try:
-                trace = call(f"http://langfuse-web:3000/api/public/traces/{scenario.trace_id}")
-                if len(trace["observations"]) == len(scenario.spans):
+                reply = call(SEARCH, json.dumps(query).encode())
+                if len(reply["hits"]["hits"]) == len(scenario.spans):
                     break
             except urllib.error.HTTPError as exc:
-                if exc.code != 404:
+                if exc.code != 404:  # the data stream appears with the first span
                     raise
-            except OSError as exc:  # the web container drops requests while it warms up
-                print("retrying:", exc)
-            assert time.monotonic() < deadline, f"{scenario.key}: not in Langfuse"
+            assert time.monotonic() < deadline, f"{scenario.key}: not in Elasticsearch"
             time.sleep(3)
+        kept = {"hits": {"hits": [_kept(hit) for hit in reply["hits"]["hits"]]}}
         (OUT / f"{scenario.key}.json").write_text(
-            json.dumps(trace, ensure_ascii=False, separators=(",", ":")) + "\n"
+            json.dumps(kept, ensure_ascii=False, separators=(",", ":")) + "\n"
         )
-        print("recorded", scenario.key, len(trace["observations"]))
+        print("recorded", scenario.key, len(reply["hits"]["hits"]))
+
+
+def _kept(hit: dict[str, Any]) -> dict[str, Any]:
+    """What differs on every recording (index name, document id) is left out."""
+    return {key: hit[key] for key in ("_source", "fields", "sort")}
 
 
 main()

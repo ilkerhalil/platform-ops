@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import ROOT, render
+from conftest import HELM, ROOT, docker, render
 
 BOX_MAY_REACH = {("agentgateway", 8410), ("litellm", 4000), ("otel-collector", 4317),
                  ("otel-collector", 4318)}  # fmt: skip
@@ -101,3 +101,51 @@ def test_our_listening_ports_are_those_of_the_contract() -> None:
     for port, name in CONTRACT_PORTS.values():
         row = next(line for line in contracts.splitlines() if line.startswith(f"| {name}"))
         assert str(port) in row, row
+
+
+@pytest.mark.parametrize("address", ["", "https://env.example.internal/api/v2/otlp"])
+def test_dynatrace_is_added_only_when_an_address_is_set(address: str) -> None:
+    rendered = yaml.safe_load_all(render("pilot", extra=(f"--set=dynatrace.endpoint={address}",)))
+    deployments = of_kind([doc for doc in rendered if doc], "Deployment")
+    for name, extra in (
+        ("otel-collector", "dynatrace.yaml"),
+        ("platform-metrics", "dynatrace-metrics.yaml"),
+    ):
+        container = deployments[name]["spec"]["template"]["spec"]["containers"][0]
+        assert (f"--config=/config/{extra}" in container["args"]) is bool(address)
+        env = {item["name"]: item["value"] for item in container["env"]}
+        assert env.get("DYNATRACE_OTLP_ENDPOINT", "") == address
+        assert (ROOT / "otel" / extra).is_file()
+
+
+REGISTRY_CHART = ROOT.parent / "agent-registry/ops/k8s/helm/agent-registry"
+
+
+@pytest.mark.skipif(not REGISTRY_CHART.exists(), reason="agent-registry is not checked out")
+def test_docket_gets_the_callers_catalogue_from_its_chart() -> None:
+    flags = (
+        "--set registry.callers.configMap=docket-callers",
+        '--set-string "registry.podAnnotations.platform/callers-hash=',
+    )
+    for script in ("deploy.sh", "render.sh"):
+        text = (ROOT / "deploy" / script).read_text()
+        assert all(flag in text for flag in flags), script
+    deploy = (ROOT / "deploy/deploy.sh").read_text()
+    assert "kubectl -n platform patch" not in deploy
+    assert deploy.index("configmap docket-callers") < deploy.index("helm upgrade --install docket")
+    out = docker(
+        "run", "--rm", "--memory", "200m", "-v", f"{REGISTRY_CHART}:/chart:ro",
+        "-v", f"{ROOT}/deploy:/deploy:ro", HELM,
+        "template", "docket", "/chart", "-n", "platform", "-f", "/deploy/docket-values.yaml",
+        "--set", "registry.callers.configMap=docket-callers",
+        "--set-string", "registry.podAnnotations.platform/callers-hash=synthetic",
+    )  # fmt: skip
+    pod = of_kind([d for d in yaml.safe_load_all(out) if d], "Deployment")["docket-registry"]
+    template = pod["spec"]["template"]
+    assert template["metadata"]["annotations"]["platform/callers-hash"] == "synthetic"
+    [volume] = [v for v in template["spec"]["volumes"] if v["name"] == "callers"]
+    assert volume["configMap"]["name"] == "docket-callers"
+    [mount] = [
+        m for m in template["spec"]["containers"][0]["volumeMounts"] if m["name"] == "callers"
+    ]
+    assert mount["mountPath"] == "/app/catalogs/callers.yaml"

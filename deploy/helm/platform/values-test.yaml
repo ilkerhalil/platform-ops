@@ -10,8 +10,14 @@ services:
     env:
       TOOLS_MCP_URL: http://catalog-mock:8420/mcp
       GIT_HOST: git.test.example.internal:80
+  otel-collector:
+    env:
+      ELASTIC_URL: https://elastic.test.example.internal:9200
+      ELASTIC_TRACES_INDEX: traces-agents.otel-test
   trace-reader:
     env:
+      TRACE_ELASTIC_URL: https://elastic.test.example.internal:9200
+      TRACE_ELASTIC_INDEX: traces-agents.otel-test
       TRACE_OIDC_ISSUER: https://idp.test.example.internal/
       TRACE_OIDC_JWKS_URL: https://idp.test.example.internal/jwks.json
   content-store:

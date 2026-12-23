@@ -1,0 +1,13 @@
+# Loaded beside platform-metrics.yaml when there is a Dynatrace: the run, queue, cost and budget
+# numbers, for its alarms. All of them are gauges, so temporality does not apply.
+exporters:
+  otlp_http/dynatrace:
+    endpoint: ${env:DYNATRACE_OTLP_ENDPOINT}
+    headers:
+      Authorization: ${env:DYNATRACE_AUTHORIZATION}
+
+service:
+  pipelines:
+    metrics/dynatrace:
+      receivers: [sql_query/platform, sql_query/litellm]
+      exporters: [otlp_http/dynatrace]

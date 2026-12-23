@@ -25,7 +25,7 @@ helm template platform "$deploy/helm/platform" -f "$deploy/helm/platform/values-
   -f "$images" > /dev/null
 
 apply() { kubectl apply -f -; }
-for ns in platform agent-runs langfuse; do
+for ns in platform agent-runs; do
   kubectl create namespace "$ns" --dry-run=client -o yaml | apply
 done
 kubectl label namespace agent-runs pod-security.kubernetes.io/enforce=restricted --overwrite
@@ -38,7 +38,6 @@ for secret in platform-api platform-api-keys policy-service policy-service-token
     audit-jobs-keys audit-archive; do
   kubectl -n platform get secret "$secret" > /dev/null 2>&1 || { echo "secret $secret" >&2; missing=1; }
 done
-kubectl -n langfuse get secret langfuse > /dev/null 2>&1 || { echo "secret langfuse/langfuse" >&2; missing=1; }
 kubectl -n agent-runs get secret runtime-controller > /dev/null 2>&1 ||
   { echo "secret agent-runs/runtime-controller" >&2; missing=1; }
 [ $missing = 0 ] || { echo "the Secrets above are missing: the vault creates them" >&2; exit 1; }
@@ -48,37 +47,25 @@ configmap() {
   kubectl -n platform create configmap "$name" "$@" --dry-run=client -o yaml | apply
 }
 files=("$siblings/agent-gateway/tools/agentgateway.yaml" "$ops/otel/collector.yaml"
-  "$ops/otel/platform-metrics.yaml")
+  "$ops/otel/platform-metrics.yaml" "$ops/otel/dynatrace.yaml" "$ops/otel/dynatrace-metrics.yaml")
 configmap agentgateway-config --from-file=agentgateway.yaml="${files[0]}"
-configmap collector-config --from-file=collector.yaml="${files[1]}"
-configmap platform-metrics-config --from-file=platform-metrics.yaml="${files[2]}"
+configmap collector-config --from-file=collector.yaml="${files[1]}" \
+  --from-file=dynatrace.yaml="${files[3]}"
+configmap platform-metrics-config --from-file=platform-metrics.yaml="${files[2]}" \
+  --from-file=dynatrace-metrics.yaml="${files[4]}"
 configmap policy-tools --from-file="$siblings/agent-catalog/tools"
 configmap opa-config --from-file=opa.yaml="$siblings/agent-gateway/tools/opa.yaml"
 files+=("$siblings/agent-gateway/tools/opa.yaml")
 hash=$(cat "${files[@]}" "$siblings"/agent-catalog/tools/*.yaml | sha256sum | cut -c1-16)
 
-helm upgrade --install docket "$siblings/agent-registry/ops/k8s/helm/agent-registry" -n platform \
-  -f "$deploy/docket-values.yaml" --set-string image.tag="$(image docketTag)"
-# docket's chart cannot mount a file, so the callers catalogue is added to its Deployment.
+# The callers catalogue replaces the image's own; its hash restarts the pods when it changes.
 configmap docket-callers --from-file=callers.yaml="$deploy/callers.yaml"
-kubectl -n platform patch deployment docket-registry --patch "$(cat <<PATCH
-spec:
-  template:
-    metadata:
-      annotations: {platform/callers-hash: "$(sha256sum "$deploy/callers.yaml" | cut -c1-16)"}
-    spec:
-      volumes: [{name: callers, configMap: {name: docket-callers}}]
-      containers:
-        - name: registry
-          volumeMounts:
-            - {name: callers, mountPath: /app/catalogs/callers.yaml, subPath: callers.yaml}
-PATCH
-)"
+helm upgrade --install docket "$siblings/agent-registry/ops/k8s/helm/agent-registry" -n platform \
+  -f "$deploy/docket-values.yaml" --set-string image.tag="$(image docketTag)" \
+  --set registry.callers.configMap=docket-callers \
+  --set-string "registry.podAnnotations.platform/callers-hash=$(sha256sum "$deploy/callers.yaml" | cut -c1-16)"
 helm upgrade --install platform "$deploy/helm/platform" -n platform \
   -f "$deploy/helm/platform/values-$env.yaml" -f "$images" --set configHash="$hash" --wait
-
-helm upgrade --install langfuse langfuse --repo https://langfuse.github.io/langfuse-k8s \
-  --version 1.5.41 -n langfuse --create-namespace -f "$deploy/langfuse/values.yaml"
 
 # runtime-controller and the box NetworkPolicy come from agent-runtime; only the images are set.
 runtime() {

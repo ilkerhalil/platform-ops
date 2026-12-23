@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from jwt.algorithms import RSAAlgorithm
 
 STATE = Path(sys.argv[1])
-MARKER = "done-6"  # raise it when a value is added: everything is then generated anew
+MARKER = "done-7"  # raise it when a value is added: everything is then generated anew
 
 
 def write(name: str, content: str) -> None:
@@ -136,41 +136,37 @@ def main() -> None:
 
     env("publish", REGISTRY_API_KEY=api_keys["seed"], EVAL_SIGNING_KEY=eval_key)
 
-    public_key, secret_key = f"pk-lf-{token(16)}", f"sk-lf-{token(16)}"
-    basic = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
-    env("collector", LANGFUSE_AUTH_HEADER=f"Basic {basic}")
-    clickhouse, redis, s3 = token(16), token(16), token(16)
-    env("clickhouse", CLICKHOUSE_USER="langfuse", CLICKHOUSE_PASSWORD=clickhouse)
-    env("redis", REDIS_PASSWORD=redis)
-    env("minio", MINIO_ROOT_USER="langfuse", MINIO_ROOT_PASSWORD=s3)
+    def basic(user: str, password: str) -> str:
+        return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+    admin, kibana, writer, reader, viewer = (token(16) for _ in range(5))
+    env("elasticsearch", ELASTIC_PASSWORD=admin)
+    env(
+        "kibana",
+        ELASTICSEARCH_PASSWORD=kibana,
+        XPACK_SECURITY_ENCRYPTIONKEY=token(32),
+        XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=token(32),
+    )
+    env(
+        "elastic-setup",
+        ELASTIC_ADMIN_AUTHORIZATION=basic("elastic", admin),
+        KIBANA_SYSTEM_PASSWORD=kibana,
+        COLLECTOR_PASSWORD=writer,
+        READER_PASSWORD=reader,
+        VIEWER_PASSWORD=viewer,
+    )
+    env("collector", ELASTIC_AUTHORIZATION=basic("agent-collector", writer))
+    s3 = token(16)
+    env("minio", MINIO_ROOT_USER="platform", MINIO_ROOT_PASSWORD=s3)
     env("content", CONTENT_DATABASE_URL=database("content"))
-    write("content/s3-access", "langfuse")
+    write("content/s3-access", "platform")
     write("content/s3-secret", s3)
     data_key = STATE / "content" / "data" / "k1.key"
     data_key.parent.mkdir(parents=True, exist_ok=True)
     data_key.write_bytes(secrets.token_bytes(32))
     data_key.chmod(0o644)
-    s3_keys = {
-        f"LANGFUSE_S3_{kind}_{key}": value
-        for kind in ("EVENT_UPLOAD", "MEDIA_UPLOAD")
-        for key, value in (("ACCESS_KEY_ID", "langfuse"), ("SECRET_ACCESS_KEY", s3))
-    }
-    password = token(12)
-    env(
-        "langfuse",
-        DATABASE_URL=database("langfuse"),
-        SALT=token(32),
-        ENCRYPTION_KEY=token(32),
-        NEXTAUTH_SECRET=token(32),
-        CLICKHOUSE_PASSWORD=clickhouse,
-        REDIS_AUTH=redis,
-        LANGFUSE_INIT_PROJECT_PUBLIC_KEY=public_key,
-        LANGFUSE_INIT_PROJECT_SECRET_KEY=secret_key,
-        LANGFUSE_INIT_USER_PASSWORD=password,
-        **s3_keys,
-    )
-    env("trace", TRACE_LANGFUSE_PUBLIC_KEY=public_key, TRACE_LANGFUSE_SECRET_KEY=secret_key)
-    write("langfuse-login.txt", f"admin@local.test {password}\n")
+    env("trace", TRACE_ELASTIC_AUTHORIZATION=basic("agent-reader", reader))
+    write("elastic-login.txt", f"viewer {viewer}\nelastic {admin}\n")
     env("grafana", GF_SECURITY_ADMIN_PASSWORD=token(12))
     write(MARKER, "")
 

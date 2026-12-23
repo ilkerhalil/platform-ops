@@ -23,7 +23,6 @@ import httpx
 import jwt
 import yaml
 from cluster import LOCAL, STATE, kubectl, secret_of
-from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from released import AGENTS
 
 API = "http://127.0.0.1:8401"
@@ -759,17 +758,14 @@ def step_policy_down() -> None:
 
 
 def spans(trace_id: str) -> tuple[list[tuple[str, str]], bytes]:
+    """What the Collector sent where Elasticsearch would be (stubs.py): one document per line."""
     raw = httpx.get(f"{STUBS}/stub/traces", timeout=30).raise_for_status().content
-    request = ExportTraceServiceRequest()
-    request.ParseFromString(raw)
-    found = []
-    for resource in request.resource_spans:
-        service = next(
-            (a.value.string_value for a in resource.resource.attributes if a.key == "service.name"),
-            "?",
-        )
-        for scope in resource.scope_spans:
-            found += [(service, s.name) for s in scope.spans if s.trace_id.hex() == trace_id]
+    documents = [json.loads(line) for line in raw.splitlines()]
+    found = [
+        (d["resource"]["attributes"].get("service.name", "?"), d["name"])
+        for d in documents
+        if d["trace_id"] == trace_id
+    ]
     return found, raw
 
 

@@ -11,8 +11,8 @@ groups:
         annotations:
           summary: "{{ $labels.tenant }}/{{ $labels.agent }}: more than 20% of runs fail"
           runbook: >-
-            Open the failed runs of this agent in Langfuse and read error.type. If it started with
-            a new version, freeze the agent or promote the previous version in docket.
+            Open the failed runs of this agent in Kibana (dashboard "Failed agent runs") and read
+            error.type. If it started with a new version, freeze the agent or promote the previous version in docket.
       - alert: PlatformQueueGrowing
         expr: platform_jobs_waiting > 20 and delta(platform_jobs_waiting[10m]) > 0
         for: 5m

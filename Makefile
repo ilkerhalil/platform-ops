@@ -1,32 +1,32 @@
 # One place for every command. Needs Docker, make and uv.
-LANGFUSE ?=
+ELASTIC ?=
 MONITORING ?=
 MODEL ?=
 # Run only some e2e steps: make e2e STEPS="4a 5"
 STEPS ?=
-PROFILES := $(if $(LANGFUSE),--profile langfuse) $(if $(MONITORING),--profile monitoring) \
+PROFILES := $(if $(ELASTIC),--profile elastic) $(if $(MONITORING),--profile monitoring) \
 	$(if $(filter local,$(MODEL)),--profile local-model)
 COMPOSE := docker compose -f local/compose.yaml
-export LANGFUSE_OTLP_ENDPOINT := $(if $(LANGFUSE),http://langfuse-web:3000/api/public/otel,http://stubs:8000)
+export ELASTIC_URL := $(if $(ELASTIC),http://elasticsearch:9200,http://stubs:8000)
 export VLLM_API_BASE := $(if $(filter local,$(MODEL)),http://ollama:11434/v1,http://stubs:8000/v1)
 # A one-off Python script in the catalog image, inside the compose network.
 SCRIPT := $(COMPOSE) run --rm --no-deps --env-from-file local/.state/publish.env \
 	--entrypoint /opt/venv/bin/python -v ./local:/local:ro \
 	-v ./local/.state/oidc:/state/oidc:ro -v ../agent-catalog:/catalog:ro
 
-.PHONY: build up publish e2e smoke-monitoring smoke-langfuse down test test-cluster lint
+.PHONY: build up publish e2e smoke-monitoring smoke-elastic down test test-cluster lint
 
 build:
 	$(COMPOSE) --profile images $(PROFILES) build
 
 # Keys and passwords are generated once and reused. `make down` keeps them.
-local/.state/done-6:
+local/.state/done-7:
 	mkdir -p local/.state
 	docker run --rm --user $$(id -u):$$(id -g) -v $(CURDIR)/local:/local platform-local/docket \
 		python /local/init.py /local/.state
 
 # One k3s on this machine at a time (8 GB): wait for anybody else's to finish.
-up: build local/.state/done-6
+up: build local/.state/done-7
 	@while docker ps --format '{{.Names}} {{.Image}}' | grep -v '^platform-local-k3s ' | grep -q k3s; \
 		do echo "waiting for another k3s container to stop"; sleep 20; done
 	$(COMPOSE) $(PROFILES) up -d --wait --wait-timeout 600
@@ -49,9 +49,9 @@ smoke-monitoring:
 	$(SCRIPT) catalog-mock /local/check_monitoring.py --alarm; status=$$?; \
 		$(COMPOSE) start docket; exit $$status
 
-# After `make up LANGFUSE=1`.
-smoke-langfuse:
-	$(SCRIPT) catalog-mock /local/check_langfuse.py
+# After `make up ELASTIC=1 publish`: one real run, complete and masked in Elasticsearch.
+smoke-elastic:
+	uv run python local/check_elastic.py
 
 # Containers and data volumes of this compose project only.
 down:

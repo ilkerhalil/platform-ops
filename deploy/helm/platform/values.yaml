@@ -15,6 +15,12 @@ configHash: ""
 modelPrices: ""
 
 # The claim needs a storage class that offers ReadWriteMany.
+# Dynatrace gets health, latency and error data beside Elasticsearch when an address is set:
+# https://<environment-id>.live.dynatrace.com/api/v2/otlp. The token is the DYNATRACE_AUTHORIZATION
+# of the Secrets otel-collector and platform-metrics.
+dynatrace:
+  endpoint: ""
+
 packageStore:
   storageClass: ""
   size: 10Gi
@@ -94,6 +100,7 @@ services:
       POLICY_GRANT_KEYS_DIR: /grant-keys
       POLICY_TOOLS_DIR: /tools
       POLICY_TOOL_LIST_URLS: '["http://agentgateway:8411/tools","http://agentgateway:8411/devtools","http://agentgateway:8411/peer"]'
+      POLICY_TOOL_CALLS_PER_MINUTE: "60"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     mounts:
       /secrets: {secret: policy-service-token}
@@ -157,7 +164,6 @@ services:
       # The team's Git server (host:port); it carries agent-runtime/deploy/git/pre-receive.
       GIT_HOST: ""
       GIT_KEY_FILE: /keys/git.key
-      TOOL_CALLS_PER_MINUTE: "60"
     mounts:
       /config: {configMap: agentgateway-config}
       /keys: {secret: agentgateway-keys}
@@ -203,7 +209,11 @@ services:
       TRACE_OIDC_JWKS_URL: ""
       TRACE_PLATFORM_API_URL: http://platform-api:8401
       TRACE_CONTENT_URL: http://content-store:8404
-      TRACE_LANGFUSE_URL: http://langfuse-web.langfuse:3000
+      TRACE_ELASTIC_URL: ""
+      TRACE_ELASTIC_INDEX: traces-agents.otel-default
+    # ca.crt of an internal certificate; TRACE_ELASTIC_CA_FILE in the Secret points to it.
+    mounts:
+      /elastic-ca: {secret: elastic-ca, optional: true}
     probe: {tcpSocket: {port: 8405}}
     resources: *small
 
@@ -313,9 +323,12 @@ services:
     metricsPort: 8889
     envSecret: otel-collector
     env:
-      LANGFUSE_OTLP_ENDPOINT: http://langfuse-web.langfuse:3000/api/public/otel
+      ELASTIC_URL: ""
+      ELASTIC_TRACES_INDEX: traces-agents.otel-default
     mounts:
       /config: {configMap: collector-config}
+      /elastic-ca: {secret: elastic-ca, optional: true}
+    dynatraceConfig: dynatrace.yaml
     probe: {httpGet: {path: /, port: 13133}}
     resources:
       requests: {cpu: 100m, memory: 256Mi}
@@ -332,6 +345,7 @@ services:
       PLATFORM_DB_SSLMODE: verify-full
     mounts:
       /config: {configMap: platform-metrics-config}
+    dynatraceConfig: dynatrace-metrics.yaml
     probe: {httpGet: {path: /, port: 13133}}
     resources: *small
 

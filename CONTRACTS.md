@@ -17,7 +17,8 @@ box -> agentgateway -> /mcp        tools        (run_token + x-agent-grant, poli
                     -> /packages   package store
                     -> /content    content store (run_token, write only)
 box -> LiteLLM -> vLLM                          (per-run key)
-box, gateway, LiteLLM, platform-api -> OTel Collector -> Langfuse
+box, gateway, LiteLLM, platform-api -> OTel Collector -> Elasticsearch (traces) <- trace-reader
+                                                   \-> Dynatrace (health data, if set)
 ```
 
 The box may reach only agentgateway, LiteLLM, the Collector and DNS.
@@ -46,7 +47,9 @@ Every non-2xx body is `{"error": {"code", "message", "status", "rule"?, "run_id"
 | 403 | Not allowed: tool, scope, caller, policy, or `approval_required` |
 | 404 | Not found, or it belongs to another tenant |
 | 409 | Same `Idempotency-Key` with different content, or an illegal status change |
-| 423 | Agent is frozen |
+| 422 | platform-api: the input does not fit the manifest's `input_schema` (`invalid_input`) |
+| 423 | Frozen. `agent_frozen` ends the run; `tool_frozen` and `writes_frozen` close only that call |
+| 429 | Too many calls of one tool by one run (`rate_limited`); `Retry-After` in seconds |
 | 503 | Freeze state, run state or policy is unknown. Always deny, never guess |
 
 ## platform-api
@@ -94,6 +97,10 @@ Tool metadata comes from `agent-catalog/tools/*.yaml`; a tool without a file is 
 that grants permission is ever read from the request body. The decision goes to the span as
 `platform.policy.decision` (`allow`, `deny`, `approval_required`) and `platform.policy.rule`.
 A `write` tool is refused with 403 `approval_required` (rule 2) without a matching approval.
+An allowed call gets `x-tool-timeout`, the `timeout_seconds` of the tool (30 when unset, 300 at
+most). The gateway passes it on and every server behind it, `TOOLS_MCP_URL` included, must enforce it.
+Freezes come from `GET /v1/revocations?scopes=all`, whose rows add `scope_type` (`agent`, `tool`,
+`model`, `write`) and `scope_value`. A write freeze closes `/check/git` too.
 
 ## runtime-controller
 
@@ -131,6 +138,8 @@ server that answers `GET` and `PUT` on the same keys. The box verifies the diges
 | `evals.*` | `evals.*` |
 | `fallback` | `sla.fallback` |
 | computed | `package_digest` |
+| `input_schema` | `input_schema`, checked by platform-api before a run is queued |
+| `limits.max_seconds`, `limits.max_steps` | `limits`; they only lower the platform's limits |
 
 ## Trace
 

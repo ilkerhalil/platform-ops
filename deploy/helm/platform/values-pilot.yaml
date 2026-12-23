@@ -10,8 +10,14 @@ services:
     env:
       TOOLS_MCP_URL: http://tool-server.example.internal/mcp
       GIT_HOST: git.example.internal:80
+  otel-collector:
+    env:
+      ELASTIC_URL: https://elastic.example.internal:9200
+      ELASTIC_TRACES_INDEX: traces-agents.otel-pilot
   trace-reader:
     env:
+      TRACE_ELASTIC_URL: https://elastic.example.internal:9200
+      TRACE_ELASTIC_INDEX: traces-agents.otel-pilot
       TRACE_OIDC_ISSUER: https://idp.example.internal/
       TRACE_OIDC_JWKS_URL: https://idp.example.internal/jwks.json
   content-store:

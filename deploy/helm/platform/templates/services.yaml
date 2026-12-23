@@ -5,6 +5,11 @@
 {{- $env := dict }}
 {{- if $s.envOf }}{{- $env = deepCopy ((index $.Values.services $s.envOf).env | default dict) }}{{- end }}
 {{- $env = merge (deepCopy ($s.env | default dict)) $env }}
+{{- $args := $s.args }}
+{{- if and $s.dynatraceConfig $.Values.dynatrace.endpoint }}
+{{- $args = append $args (printf "--config=/config/%s" $s.dynatraceConfig) }}
+{{- $env = set $env "DYNATRACE_OTLP_ENDPOINT" $.Values.dynatrace.endpoint }}
+{{- end }}
 {{- $ref := printf "%s@%s" (required (printf "services.%s.image.repository is required" $source) $image.repository) (required (printf "services.%s.image.digest is required" $source) $image.digest) }}
 {{- if not (regexMatch "@sha256:[0-9a-f]{64}$" $ref) }}{{- fail (printf "%s: image must be pinned by sha256 digest" $name) }}{{- end }}
 ---
@@ -50,7 +55,7 @@ spec:
           {{- with $s.command }}
           command: {{ toJson . }}
           {{- end }}
-          {{- with $s.args }}
+          {{- with $args }}
           args: {{ toJson . }}
           {{- end }}
           {{- include "platform.env" (dict "env" $env "secret" $s.envSecret) | nindent 10 }}
@@ -72,7 +77,7 @@ spec:
         {{- range $path, $source := $s.mounts }}
         - name: {{ $path | trimPrefix "/" | replace "/" "-" | replace "." "-" }}
           {{- if $source.secret }}
-          secret: {secretName: {{ $source.secret }}, defaultMode: 0440}
+          secret: {secretName: {{ $source.secret }}, defaultMode: 0440{{ if $source.optional }}, optional: true{{ end }}}
           {{- else if $source.claim }}
           persistentVolumeClaim: {claimName: {{ $source.claim }}}
           {{- else if $source.emptyDir }}

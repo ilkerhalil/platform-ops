@@ -1,0 +1,63 @@
+# Loaded beside collector.yaml when there is a Dynatrace (a second --config). It only adds
+# pipelines of its own, so it changes nothing that goes to Elasticsearch.
+# Dynatrace gets what service health, latency, error rates and alarms need: spans without content
+# addresses or personal references, and counts and durations in delta temporality, the only one
+# its OTLP API ingests for counters and histograms. OTLP over HTTP; it has no gRPC.
+processors:
+  # Narrower than the allow list of collector.yaml, which has already run.
+  redaction/health:
+    allow_all_keys: false
+    summary: silent
+    allowed_keys:
+      - gen_ai.operation.name
+      - gen_ai.agent.name
+      - gen_ai.agent.version
+      - gen_ai.tool.name
+      - gen_ai.request.model
+      - platform.run.id
+      - platform.tenant
+      - platform.env
+      - platform.policy.decision
+      - platform.policy.rule
+      - error.type
+      - service.name
+      - service.version
+      - deployment.environment.name
+
+connectors:
+  span_metrics/dynatrace:
+    aggregation_temporality: AGGREGATION_TEMPORALITY_DELTA
+    metrics_flush_interval: 60s
+    histogram:
+      unit: s
+      explicit:
+        buckets: [100ms, 500ms, 1s, 2s, 5s, 10s, 30s, 1m, 5m, 15m]
+    dimensions:
+      - name: gen_ai.operation.name
+      - name: gen_ai.agent.name
+      - name: gen_ai.tool.name
+      - name: platform.tenant
+      - name: platform.policy.decision
+      - name: platform.policy.rule
+
+exporters:
+  otlp_http/dynatrace:
+    # SaaS: https://<environment-id>.live.dynatrace.com/api/v2/otlp
+    endpoint: ${env:DYNATRACE_OTLP_ENDPOINT}
+    headers:
+      # The whole header value, from the vault: "Api-Token ..." or "Bearer ...".
+      Authorization: ${env:DYNATRACE_AUTHORIZATION}
+    sending_queue: {enabled: true, sizer: items, queue_size: 10000}
+    retry_on_failure: {enabled: true, max_elapsed_time: 300s}
+
+service:
+  pipelines:
+    traces/dynatrace:
+      receivers: [otlp]
+      processors:
+        [memory_limiter, filter/links, filter/events, transform, redaction, redaction/health, batch]
+      exporters: [otlp_http/dynatrace, span_metrics/dynatrace]
+    metrics/dynatrace:
+      receivers: [span_metrics/dynatrace]
+      processors: [memory_limiter]
+      exporters: [otlp_http/dynatrace]

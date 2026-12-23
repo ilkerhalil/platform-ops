@@ -13,7 +13,7 @@ from trace_reader.content import HttpContentStore
 from trace_reader.errors import ReaderError
 from trace_reader.mcp_tools import mcp_server
 from trace_reader.reader import TraceReader
-from trace_reader.source import LangfuseSource
+from trace_reader.source import ElasticSource
 
 
 class Authenticate:
@@ -63,10 +63,11 @@ def from_env() -> Starlette:
     env = os.environ
     content_url = env.get("TRACE_CONTENT_URL")
     reader = TraceReader(
-        LangfuseSource(
-            env["TRACE_LANGFUSE_URL"],
-            env["TRACE_LANGFUSE_PUBLIC_KEY"],
-            env["TRACE_LANGFUSE_SECRET_KEY"],
+        ElasticSource(
+            env["TRACE_ELASTIC_URL"],
+            env["TRACE_ELASTIC_AUTHORIZATION"],
+            env.get("TRACE_ELASTIC_INDEX") or "traces-agents.otel-default",
+            env.get("TRACE_ELASTIC_CA_FILE", ""),
         ),
         env["TRACE_PLATFORM_API_URL"],
         HttpContentStore(content_url) if content_url else None,

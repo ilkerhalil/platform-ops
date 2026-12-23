@@ -1,6 +1,6 @@
 """What a laptop or CI does not have, on one port: the in-house model (rule based), the
 corporate identity provider (JWKS), Jira and GitHub (in memory) and a place for traces when
-Langfuse is not started.
+Elasticsearch is not started.
 
 The model asks statement-helper if it can call other agents, calls the statement tool, then the
 rules search if asked about a rule (`kural`) or the installment tool if asked to split a debt, or
@@ -122,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/jira/"):
             self.reply(*jira("GET", urlsplit(self.path).path, {}))
         elif self.path == "/stub/traces":
-            self.reply(200, raw=b"".join(traces))
+            self.reply(200, raw=b"\n".join(traces))
         else:
             self.reply(404)
 
@@ -134,9 +134,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(*jira("POST", self.path, json.loads(raw)))
         elif self.path.startswith("/github/"):
             self.reply(*github("POST", self.path, json.loads(raw)))
-        elif self.path == "/v1/traces":
-            traces.append(raw)
-            self.reply(200)
+        elif self.path.startswith("/_bulk"):  # the Collector's Elasticsearch exporter
+            items = [{"create": {"status": 201}}] * (len(raw.splitlines()) // 2)
+            traces.extend(raw.splitlines()[1::2])
+            self.reply(200, {"errors": False, "items": items})
         elif self.path.endswith("/chat/completions"):
             body = json.loads(raw)
             requests.append(body)

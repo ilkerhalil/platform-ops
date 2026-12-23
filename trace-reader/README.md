@@ -49,19 +49,24 @@ Measured over the 13 recorded synthetic runs (4 to 10 steps) with tiktoken `cl10
 
 | Against | Tokens | Ratio |
 |---|---|---|
-| Langfuse's answer for the trace | 3551 / 42669 | 8.3 % |
 | the OTLP spans as sent | 3551 / 28173 | 12.6 % |
 
-Neither raw form holds content, so the ratio does not count the content that stays in the store.
+The raw form holds no content, so the ratio does not count the content that stays in the store.
 
 ## Settings
 
 `TRACE_OIDC_ISSUER`, `TRACE_OIDC_AUDIENCE` (platform-api's: the token is forwarded to it),
 `TRACE_OIDC_JWKS_URL`, `TRACE_PLATFORM_API_URL`, `TRACE_CONTENT_URL` (optional),
-`TRACE_LANGFUSE_URL`, `TRACE_LANGFUSE_PUBLIC_KEY`, `TRACE_LANGFUSE_SECRET_KEY`. Port 8405.
+`TRACE_ELASTIC_URL`, `TRACE_ELASTIC_AUTHORIZATION` (the whole header value, e.g. `ApiKey ...`, of a
+key with the role `agent-trace-reader`), `TRACE_ELASTIC_INDEX` (default
+`traces-agents.otel-default`, the Collector's), `TRACE_ELASTIC_CA_FILE` (internal CA). Port 8405.
+
+Every span of the trace is read, page by page; if a shard does not answer, the reply is 503 rather
+than part of a trace.
 
 ## Tests
 
-`uv run pytest`. They replay answers recorded from a real Langfuse in `tests/recorded/`; refresh with
-`tests/recording/record.sh` (real Collector config, pinned Langfuse, synthetic runs from
-`tests/scenarios.py`). platform-api and the content store are stubs that follow their contracts.
+`uv run pytest`. They replay answers recorded from a real Elasticsearch in `tests/recorded/`;
+refresh with `tests/recording/record.sh` (real Collector config, the pinned Elasticsearch with
+security on, synthetic runs from `tests/scenarios.py`). platform-api and the content store are stubs
+that follow their contracts.

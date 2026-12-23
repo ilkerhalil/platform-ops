@@ -1,11 +1,15 @@
 """Acceptance: in ten broken runs the card and the step list alone name the failing step."""
 
+import asyncio
 import re
 
 import httpx
 import pytest
-from conftest import Backend, token
+from conftest import AUTHORIZATION, INDEX, Backend, token
 from scenarios import BROKEN, HEALTHY, LONG_RESULT, Scenario
+
+from trace_reader.errors import ReaderError
+from trace_reader.source import ElasticSource
 
 
 def get(api: str, path: str, **who: object) -> httpx.Response:
@@ -144,7 +148,22 @@ def test_step_without_the_role_is_refused(api: str, backend: Backend) -> None:
     assert backend.reads == []
 
 
-@pytest.mark.parametrize("part", ["platform", "langfuse"])
+@pytest.mark.parametrize("part", ["platform", "elastic"])
 def test_source_or_owner_unknown_is_503(api: str, backend: Backend, part: str) -> None:
     backend.down.add(part)
     assert get(api, f"/v1/runs/{HEALTHY.run_id}/digest").status_code == 503
+
+
+def test_a_trace_longer_than_one_page_is_read_whole(backend: Backend) -> None:
+    source = ElasticSource(backend.url, AUTHORIZATION, INDEX, page=3)
+    spans = asyncio.run(source.spans(LONG_RESULT.trace_id))
+    assert len({span.span_id for span in spans}) == len(LONG_RESULT.spans) > 3
+    assert [span.start for span in spans] == sorted(span.start for span in spans)
+    assert backend.searches == len(LONG_RESULT.spans) // 3 + 1
+
+
+def test_elasticsearch_down_says_so() -> None:
+    source = ElasticSource("http://127.0.0.1:1", AUTHORIZATION, INDEX)
+    with pytest.raises(ReaderError, match="Elasticsearch") as failed:
+        asyncio.run(source.spans(HEALTHY.trace_id))
+    assert failed.value.status == 503

@@ -5,8 +5,9 @@ platform. `CONTRACTS.md` says how the repos fit together.
 
 ```
 contracts/    the platform-contracts package (its own tests)
-otel/         collector.yaml (traces in, masked, to Langfuse) and platform-metrics.yaml
-deploy/       Helm chart, deploy.sh, Langfuse values, alerts and dashboards
+otel/         collector.yaml (traces in, masked, to Elasticsearch), platform-metrics.yaml and the
+              two files that add Dynatrace
+deploy/       Helm chart, deploy.sh, Elasticsearch setup, alerts and dashboards
 local/        docker compose with the whole platform, a k3s for the boxes, and the e2e run
 content-store/   model and tool call content, masked, encrypted, stored once; box client
 policy-bundler/  docket's rules into one signed OPA bundle
@@ -28,15 +29,15 @@ make lint
 make e2e            # the platform on this machine and every end-to-end claim; make down
 make e2e STEPS="4a 5"                      # only some claims
 make up MONITORING=1 && make e2e MONITORING=1 smoke-monitoring
-make up LANGFUSE=1 smoke-langfuse          # with trace-reader on 8405; needs about 4 GB free beside k3s
+make up ELASTIC=1 publish smoke-elastic    # with trace-reader on 8405; needs about 2.5 GB beside k3s
 make up MODEL=local                        # a small real model (Ollama) instead of the fake one
 deploy/deploy.sh test|pilot                # see the header of the script
 deploy/render.sh test|pilot                # the manifests as Git says they run (drift check)
 ```
 
 Local ports: platform-api 8401, agentgateway 8410, LiteLLM 4000, docket 8100, mock tools 8420,
-model and trace stubs 8000, Collector 4317/4318, Prometheus 9090, Grafana 3001, Langfuse 3000
-content-store 8404 (login in `local/.state/`). Keys are generated into `local/.state/` on the first `make up` and
+model and trace stubs 8000, Collector 4317/4318, Prometheus 9090, Grafana 3001, Elasticsearch 9200, Kibana 5601
+content-store 8404 (logins in `local/.state/`). Keys are generated into `local/.state/` on the first `make up` and
 reused. `make down` removes the containers and data volumes.
 
 ## The end-to-end run
@@ -46,7 +47,7 @@ container, with agent-runtime's manifests and box NetworkPolicy), agentgateway, 
 OPA, policy-bundler, content-store on MinIO, the Jira/GitHub and peer tool servers, a Git server with
 agent-runtime's `pre-receive` hook, LiteLLM, docket, the Collector. Stand-ins: the model (rule
 based) and the corporate OIDC, Jira and GitHub behind the tool server (all `local/stubs.py`), the
-other tool backends (`catalog mock`) and Langfuse.
+other tool backends (`catalog mock`) and, without `ELASTIC=1`, Elasticsearch.
 
 `local/agents/` holds agents that exist only here (`ticket-helper` for Jira and GitHub,
 `repo-writer` for the code workspace, `front-desk` asking `statement-helper`), `local/flows/` one flow and `local/webhooks.yaml` one route.

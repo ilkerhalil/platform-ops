@@ -27,7 +27,9 @@ prices=$(sed -n "s/^modelPrices: *'\(.*\)' *$/\1/p" "$deploy/helm/platform/value
 [ -n "$prices" ] || { echo "set modelPrices in helm/platform/values-$env.yaml" >&2; exit 1; }
 
 helm template docket "$siblings/agent-registry/ops/k8s/helm/agent-registry" -n platform \
-  -f "$deploy/docket-values.yaml" --set-string image.tag="$(image docketTag)"
+  -f "$deploy/docket-values.yaml" --set-string image.tag="$(image docketTag)" \
+  --set registry.callers.configMap=docket-callers \
+  --set-string "registry.podAnnotations.platform/callers-hash=$(sha256sum "$deploy/callers.yaml" | cut -c1-16)"
 echo ---
 helm template platform "$deploy/helm/platform" -n platform \
   -f "$deploy/helm/platform/values-$env.yaml" -f "$images"
