@@ -108,7 +108,11 @@ def cluster() -> Iterator[None]:
     try:
         docker("pull", "-q", BUSYBOX)
         wait_for(lambda: " Ready " in kubectl("get", "nodes"), 120)
-        saved = subprocess.run(["docker", "save", BUSYBOX], capture_output=True, check=True)
+        # One platform: a Docker with the containerd store also names those it does not have.
+        platform = "linux/" + docker("version", "--format", "{{.Server.Arch}}").strip()
+        saved = subprocess.run(
+            ["docker", "save", "--platform", platform, BUSYBOX], capture_output=True, check=True
+        )
         subprocess.run(
             ["docker", "exec", "-i", NAME, "ctr", "images", "import", "-"],
             input=saved.stdout, check=True, capture_output=True,
