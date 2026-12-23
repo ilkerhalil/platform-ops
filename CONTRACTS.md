@@ -28,6 +28,8 @@ The box may reach only agentgateway, LiteLLM, the Collector and DNS.
 | policy-service | agent-gateway | 8402 |
 | runtime-controller | agent-runtime | 8403 |
 | agentgateway | agent-gateway | 8410 |
+| agentgateway, tool lists for policy-service only, never for boxes | agent-gateway | 8411 |
+| trace-reader | platform-ops | 8405 |
 | LiteLLM | agent-gateway | 4000 |
 | content store | platform-ops | 8404 |
 | mock MCP server | agent-catalog | 8420 |
@@ -104,7 +106,7 @@ Services run in the namespace `platform`, boxes in `agent-runs`; NetworkPolicies
 `app.kubernetes.io/name`.
 
 Box environment: `RUN_ID`, `RUN_TOKEN`, `LLM_KEY`, `TRACEPARENT`, `PACKAGE_REF`, `PACKAGE_DIGEST`,
-`TENANT`, `AGENT`, `AGENT_VERSION`, `RUN_ENV`, `MAX_SECONDS`, `MAX_STEPS`, `BUDGET_USD`,
+`TENANT`, `AGENT`, `AGENT_VERSION`, `RUN_ENV`, `ATTEMPT`, `MAX_SECONDS`, `MAX_STEPS`, `BUDGET_USD`,
 `TOOL_SEARCH_OVER` (optional: above this many tools an md agent searches for them),
 `GATEWAY_URL`, `LLM_BASE_URL`, `REGISTRY_PUBLIC_KEY` (docket's JWKS), `MODEL_PRICES`,
 `OTEL_EXPORTER_OTLP_ENDPOINT`.
@@ -193,6 +195,9 @@ missing or unreadable value is a denial), `pilot_group` from the run_token, and 
 docket expects TOOL NAMES. It asks first with an empty list. When only an approval is missing it asks
 again with the tool's name, and if that is allowed it spends the approval with `approvals:use`. Rules are docket's Rego in OPA. An OPA bundle that is missing or cannot be read
 denies the call; a broken new bundle leaves the old one active.
+The bundle also carries `data.platform_data.tools`: tenant → tool → the `schema_hash` docket approved. policy-service
+lists the tool servers itself through 8411 and compares: 403 `tool_not_approved` without an approved hash, 403
+`tool_schema_changed` when the served tool differs, 503 when neither can be known.
 
 Bundle (OPS-10 builds, OPA pulls): `policy/bundle.tar.gz` in the package store, standard OPA bundle,
 signed ES256 with keyid `policy-bundle`, polled every 5 to 10 seconds. docket's Rego body stays
