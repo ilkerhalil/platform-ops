@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -57,13 +58,25 @@ def test_the_archive_is_delivered_and_a_changed_file_is_caught(
         assert code == 1 and "digest mismatch" in str(report["findings"])
         unlock(worm)
 
-        # File and manifest rewritten together: docket's own check passes, the log does not match.
+        # File and manifest rewritten together: the rows no longer match the signed root.
         manifest = archive.with_suffix(".manifest.json")
         body = json.loads(manifest.read_text())
-        import hashlib
 
-        body["file_sha256"] = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
-        manifest.write_text(json.dumps(body))
+        def rewrite() -> None:
+            body["file_sha256"] = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
+            manifest.write_text(json.dumps(body))
+
+        rewrite()
+        code, report = run(capsys)
+        assert code == 1 and "does not match its leaf" in str(report["findings"])
+        unlock(worm)
+
+        # Passed off as the older format, whose rows docket cannot check: the log still tells.
+        rows = [json.loads(line) for line in archive.read_text().splitlines()]
+        old = [{k: v for k, v in row.items() if k != "leaf_version"} for row in rows]
+        archive.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in old))
+        body["format"] = "docket-audit-archive/1"
+        rewrite()
         code, report = run(capsys)
         assert code == 1 and "differs from the audit log" in str(report["findings"])
         unlock(worm)
