@@ -31,16 +31,29 @@ def docker(*args: str) -> str:
     return done.stdout
 
 
-def render(env: str, ours: list[str] | None = None) -> str:
+PRICES = '{"kurum-ici-llm@2026-09": [1.0, 2.0]}'
+
+
+def render(env: str, ours: list[str] | None = None, prices: str | None = PRICES) -> str:
     """The chart as it is installed, with made-up digests for our unpublished images."""
     digest = "sha256:" + "0" * 64
     if ours is None:
-        ours = ["platform-api", "policy-service", "litellm"] + ["catalog-mock"] * (env == "test")
+        ours = [
+            "platform-api",
+            "policy-service",
+            "litellm",
+            "content-store",
+            "policy-bundler",
+            "trace-reader",
+        ]
+        ours += ["catalog-mock"] * (env == "test")
     sets = [
         f"--set=services.{name}.image.repository=registry.invalid/{name},"
         f"services.{name}.image.digest={digest}"
         for name in ours
     ]
+    if prices is not None:
+        sets.append(f"--set-literal=modelPrices={prices}")
     return docker(
         "run", "--rm", "--memory", "200m", "-v", f"{ROOT}/deploy:/deploy:ro", HELM,
         "template", "platform", "/deploy/helm/platform", "-n", "platform",

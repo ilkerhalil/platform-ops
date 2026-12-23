@@ -9,7 +9,24 @@ services:
   agentgateway:
     env:
       TOOLS_MCP_URL: http://tool-server.example.internal/mcp
-      PACKAGES_HOST: package-store.example.internal:80
+      GIT_HOST: git.example.internal:80
+  trace-reader:
+    env:
+      TRACE_OIDC_ISSUER: https://idp.example.internal/
+      TRACE_OIDC_JWKS_URL: https://idp.example.internal/jwks.json
+  content-store:
+    env:
+      CONTENT_S3_ENDPOINT: https://s3.example.internal
+      CONTENT_ACTIVE_KEY: k1
+      CONTENT_OIDC_ISSUER: https://idp.example.internal/
+      CONTENT_OIDC_JWKS_URL: https://idp.example.internal/jwks.json
+  tool-servers:
+    env:
+      TOOLS_JIRA_URL: https://jira.example.internal
+      TOOLS_GITHUB_URL: https://github.example.internal/api/v3
+  policy-bundler:
+    env:
+      BUNDLER_ENVS: pilot
   litellm:
     env:
       VLLM_API_BASE: http://vllm.example.internal/v1

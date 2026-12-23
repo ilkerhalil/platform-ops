@@ -38,7 +38,7 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["contracts"]
+extend-exclude = ["contracts", "content-store", "policy-bundler", "audit-jobs", "trace-reader", "failure-clusters"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -46,8 +46,9 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 strict = true
 files = ["tests", "local"]
+exclude = "^local/agents/"  # agent packages: run in the box, not here
 
 [[tool.mypy.overrides]]
 # Installed only in the image the local scripts run in.
-module = ["catalog_kit.*"]
+module = ["catalog_kit.*", "docket_runner.*"]
 ignore_missing_imports = true

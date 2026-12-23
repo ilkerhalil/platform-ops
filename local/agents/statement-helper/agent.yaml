@@ -1,0 +1,31 @@
+# Local environment only: the specialist front-desk asks.
+agent: statement-helper
+version: 1.0.0
+purpose: Answers statement and rule questions of another agent
+owner: claims-team
+tenant: kartlar
+type: md
+engine: langgraph
+model: kurum-ici-llm@2026-09
+skills: []
+budget_usd_per_run: 0.05
+limits:
+  max_seconds: 120
+  max_steps: 10
+fallback: insan kuyrugu
+tools:
+- card.get_statement
+- kb.search
+risk_level: 0
+data_scopes:
+- cards:read
+- kb:read
+allowed_callers:
+- ic-portal
+- platform-api
+- agent:front-desk
+evals:
+  suite: statement-helper-v1
+  min_success_rate: 0.9
+  must_pass:
+  - regression-core

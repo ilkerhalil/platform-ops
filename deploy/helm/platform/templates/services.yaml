@@ -60,13 +60,23 @@ spec:
             {{- toYaml $s.probe | nindent 12 }}
           resources:
             {{- toYaml $s.resources | nindent 12 }}
+        {{- with $s.sidecars }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- range $s.extraVolumes }}
+        - {{- toYaml . | nindent 10 }}
+        {{- end }}
         {{- range $path, $source := $s.mounts }}
-        - name: {{ $path | trimPrefix "/" }}
+        - name: {{ $path | trimPrefix "/" | replace "/" "-" | replace "." "-" }}
           {{- if $source.secret }}
           secret: {secretName: {{ $source.secret }}, defaultMode: 0440}
+          {{- else if $source.claim }}
+          persistentVolumeClaim: {claimName: {{ $source.claim }}}
+          {{- else if $source.emptyDir }}
+          emptyDir: {}
           {{- else }}
           configMap: {name: {{ $source.configMap }}}
           {{- end }}
@@ -82,7 +92,10 @@ spec:
   selector: {app.kubernetes.io/name: {{ $name }}}
   ports:
     {{- range $s.ports }}
-    - {name: port-{{ . }}, port: {{ . }}}
+    - {name: port-{{ . }}, port: {{ $s.servicePort | default . }}, targetPort: {{ . }}}
+    {{- end }}
+    {{- with $s.internal }}
+    - {name: port-{{ .port }}, port: {{ .port }}}
     {{- end }}
     {{- with $s.metricsPort }}
     - {name: metrics, port: {{ . }}}

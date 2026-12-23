@@ -1,3 +1,12 @@
+# runtime-controller gets the prices from deploy.sh; a missing or zero price would mean that no
+# budget ever applies, so the release fails here.
+{{- $prices := required "modelPrices is required: '{\"<model>\": [input, output]}' in USD per million tokens" .Values.modelPrices | fromJson }}
+{{- if or (hasKey $prices "Error") (not $prices) }}{{- fail "modelPrices is not a JSON object with a model in it" }}{{- end }}
+{{- range $model, $price := $prices }}
+{{- if or (ne (len $price) 2) (le (float64 (index $price 0)) 0.0) (le (float64 (index $price 1)) 0.0) }}
+{{- fail (printf "modelPrices: %s needs an input and an output price above 0" $model) }}
+{{- end }}
+{{- end }}
 # Nothing may connect unless a policy of a service says so. The policies of the boxes themselves
 # (their egress) belong to agent-runtime/deploy/networkpolicy.yaml.
 apiVersion: networking.k8s.io/v1
@@ -19,6 +28,25 @@ spec:
   maxUnavailable: 1
   selector:
     matchLabels: {{ toJson $s.selector }}
+{{- end }}
+{{- with .Values.ingress.traceHost }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: trace-reader
+spec:
+  ingressClassName: {{ $.Values.ingress.className }}
+  tls:
+    - hosts: [{{ . | quote }}]
+      secretName: {{ $.Values.ingress.tlsSecret }}
+  rules:
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: trace-reader, port: {number: 8405}}}
 {{- end }}
 {{- with .Values.ingress.host }}
 ---

@@ -1,7 +1,8 @@
 # The platform on one machine (OPS-03). Use it through the Makefile: `make e2e`.
 # Keys and passwords are generated into .state/ and are worth nothing outside this machine.
 # runtime-controller and the boxes run in the k3s container; cluster.py deploys them there.
-# Real parts everywhere; stubs.py only stands for the model, the corporate OIDC and Langfuse.
+# Real parts everywhere; stubs.py only stands for the model, the corporate OIDC, Jira, GitHub and
+# Langfuse, and git_server.py for the team's Git server.
 name: platform-local
 
 # Fixed addresses for what pods in k3s reach: they go into Endpoints and NetworkPolicy.
@@ -63,6 +64,7 @@ services:
     volumes:
       - ./.state/docket:/keys:ro
       - ./.state/grant-keys:/grant-keys:ro
+      - ./callers.yaml:/app/catalogs/callers.yaml:ro
     command: ["sh", "-c", "docket init-db && docket serve --host 0.0.0.0 --port 8100"]
     ports: ["127.0.0.1:8100:8100"]
     depends_on: {postgres: {condition: service_healthy}}
@@ -76,7 +78,7 @@ services:
     image: platform-local/platform-api
     build: &platform-build
       context: ../../platform-api
-      additional_contexts: {contracts: ../contracts}
+      additional_contexts: {contracts: ../contracts, catalog: ../../agent-catalog}
     command: ["alembic", "upgrade", "head"]
     environment: &platform-env
       PLATFORM_OIDC_ISSUER: local-idp
@@ -85,9 +87,19 @@ services:
       PLATFORM_RUN_TOKEN_KEY_FILE: /keys/run-token.pem
       PLATFORM_DOCKET_URL: http://docket:8100
       PLATFORM_RUNTIME_URL: http://k3s:30403
+      PLATFORM_TOOLS_DIR: /tools
+      PLATFORM_FLOWS_DIR: /flows
+      PLATFORM_WEBHOOK_ROUTES: /webhooks.yaml
+      PLATFORM_CONTENT_STORE_URL: http://content-store:8404
+      PLATFORM_LITELLM_URL: http://litellm:4000
+      # Short, so that the end-to-end run can watch an approval expire.
+      PLATFORM_APPROVAL_TTL_SECONDS: ${APPROVAL_TTL_SECONDS:-60}
     env_file: &platform-env-file [{path: .state/platform.env, required: false}]
     volumes: &platform-volumes
       - ./.state/platform:/keys:ro
+      - ../../agent-catalog/tools:/tools:ro
+      - ./flows:/flows:ro
+      - ./webhooks.yaml:/webhooks.yaml:ro
     depends_on: {postgres: {condition: service_healthy}}
     mem_limit: 256m
 
@@ -113,14 +125,19 @@ services:
     environment: *platform-env
     env_file: *platform-env-file
     volumes: *platform-volumes
-    depends_on: *migrated
+    depends_on:
+      platform-migrate: {condition: service_completed_successfully}
+      litellm-teams: {condition: service_completed_successfully}
     mem_limit: 256m
 
   policy-service:
     image: platform-local/policy-service
     build:
       context: ../../agent-gateway
-      additional_contexts: {contracts: ../contracts, sdk: ../../agent-registry-sdk}
+      additional_contexts:
+        contracts: ../contracts
+        sdk: ../../agent-registry-sdk
+        runner: ../../agent-runner
     env_file: [{path: .state/policy.env, required: false}]
     environment:
       POLICY_PLATFORM_URL: http://platform-api:8401
@@ -128,6 +145,9 @@ services:
       POLICY_DOCKET_URL: http://docket:8100
       POLICY_GRANT_KEYS_DIR: /grant-keys
       POLICY_TOOLS_DIR: /tools
+      # What each tool server offers now, against the schema_hash docket approved.
+      POLICY_TOOL_LIST_URLS: '["http://agentgateway:8411/tools","http://agentgateway:8411/devtools","http://agentgateway:8411/peer"]'
+      POLICY_SCHEMA_INTERVAL: "5"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
       - ./.state/policy:/secrets:ro
@@ -139,8 +159,149 @@ services:
       retries: 30
     mem_limit: 256m
 
+  # OPA beside policy-service, on its localhost only. It loads the signed bundle of policy-bundler.
+  opa:
+    image: openpolicyagent/opa:1.10.1@sha256:4715d0574ca2f8c5ecd65b4e5b0833a53aea0f79c31e52a93972b104bbd614fd
+    network_mode: "service:policy-service"
+    command:
+      - run
+      - --server
+      - --addr=127.0.0.1:8181
+      - --config-file=/etc/opa/opa.yaml
+      - --set-file=keys.policy-bundle.key=/keys/bundle.pub
+    environment: {PACKAGE_STORE_URL: "http://package-store:80"}
+    volumes:
+      - ../../agent-gateway/tools/opa.yaml:/etc/opa/opa.yaml:ro
+      - ./.state/opa:/keys:ro
+    depends_on: {policy-service: {condition: service_healthy, restart: true}}
+    mem_limit: 128m
+
+  # Turns what docket has published into the signed bundle, into the package store.
+  policy-bundler:
+    image: platform-local/policy-bundler
+    build:
+      context: ../policy-bundler
+      additional_contexts: {sdk: ../../agent-registry-sdk}
+    user: "0" # writes the store volume, which `catalog release` fills as root
+    env_file: [{path: .state/bundler.env, required: false}]
+    environment: &bundler-env
+      BUNDLER_DOCKET_URL: http://docket:8100
+      BUNDLER_DOCKET_KEY_FILE: /keys/docket.key
+      BUNDLER_STORE: /store
+      BUNDLER_SIGNING_KEY_FILE: /keys/signing.pem
+      BUNDLER_WEBHOOK_SECRET_FILE: /keys/webhook.secret
+    volumes:
+      - ./.state/bundler:/keys:ro
+      - store:/store
+    depends_on:
+      postgres: {condition: service_healthy}
+      docket: {condition: service_healthy}
+      bundler-webhook: {condition: service_completed_successfully}
+    mem_limit: 192m
+
+  # docket calls the bundler when something is published.
+  bundler-webhook:
+    image: platform-local/policy-bundler
+    command: ["policy-bundler", "init-webhook", "http://policy-bundler:8406/webhook"]
+    env_file: [{path: .state/bundler.env, required: false}]
+    environment: *bundler-env
+    volumes: [./.state/bundler:/keys:ro]
+    depends_on: {docket: {condition: service_healthy}}
+    mem_limit: 128m
+
+  content-store:
+    image: platform-local/content-store
+    build:
+      context: ../content-store
+      additional_contexts: {contracts: ../contracts}
+    env_file: [{path: .state/content.env, required: false}]
+    environment:
+      CONTENT_S3_ENDPOINT: http://minio:9000
+      CONTENT_S3_BUCKET: content
+      CONTENT_S3_ACCESS_KEY_FILE: /keys/s3-access
+      CONTENT_S3_SECRET_KEY_FILE: /keys/s3-secret
+      CONTENT_KEYS_DIR: /keys/data
+      CONTENT_ACTIVE_KEY: k1
+      CONTENT_RUN_JWKS_URL: http://platform-api:8401/.well-known/jwks.json
+      CONTENT_OIDC_JWKS_URL: http://stubs:8000/jwks.json
+      CONTENT_OIDC_ISSUER: local-idp
+      CONTENT_OIDC_AUDIENCE: platform-api
+    volumes: [./.state/content:/keys:ro]
+    ports: ["127.0.0.1:8404:8404"]
+    restart: on-failure # until minio answers
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8404/healthz')"]
+      interval: 3s
+      retries: 40
+    mem_limit: 192m
+
+  # The trace of one run in three levels (OPS-09): `make up LANGFUSE=1`.
+  trace-reader:
+    profiles: [langfuse]
+    image: platform-local/trace-reader
+    build:
+      context: ../trace-reader
+      additional_contexts: {contracts: ../contracts}
+    env_file: [{path: .state/trace.env, required: false}]
+    environment:
+      TRACE_OIDC_ISSUER: local-idp
+      TRACE_OIDC_AUDIENCE: platform-api
+      TRACE_OIDC_JWKS_URL: http://stubs:8000/jwks.json
+      TRACE_PLATFORM_API_URL: http://platform-api:8401
+      TRACE_CONTENT_URL: http://content-store:8404
+      TRACE_LANGFUSE_URL: http://langfuse-web:3000
+    ports: ["127.0.0.1:8405:8405"]
+    mem_limit: 128m
+
+  # Jira and GitHub as MCP tools; the two systems themselves are faked by stubs.py.
+  tool-servers:
+    image: platform-local/policy-service
+    command: ["/opt/venv/bin/python", "-m", "tool_servers"]
+    environment:
+      TOOLS_KEY_FILE: /keys/devtools.key
+      TOOLS_JIRA_URL: http://stubs:8000/jira
+      TOOLS_JIRA_TOKEN_FILE: /keys/jira.token
+      TOOLS_GITHUB_URL: http://stubs:8000/github
+      TOOLS_GITHUB_TOKEN_FILE: /keys/github.token
+    volumes: [./.state/tools:/keys:ro]
+    depends_on: {policy-service: {condition: service_started}}
+    mem_limit: 160m
+
+  # agent.peer_call: one agent asks another, through platform-api.
+  peer:
+    image: platform-local/policy-service
+    command: ["/opt/venv/bin/python", "-m", "tool_servers.peer"]
+    environment:
+      PEER_KEY_FILE: /keys/peer.key
+      PEER_PLATFORM_URL: http://platform-api:8401
+      PEER_PLATFORM_TOKEN_FILE: /keys/service-token
+    volumes: [./.state/peer:/keys:ro]
+    depends_on: {policy-service: {condition: service_started}}
+    mem_limit: 128m
+
+  # The team's Git server, with agent-runtime's pre-receive hook. git is in the box image.
+  git:
+    image: platform-local/agent-box:e2e
+    command: ["python", "/git_server.py"]
+    env_file: [{path: .state/git.env, required: false}]
+    environment: {HOME: /tmp}
+    volumes:
+      - ./git_server.py:/git_server.py:ro
+      - ../../agent-runtime/deploy/git/pre-receive:/pre-receive:ro
+    mem_limit: 128m
+
   catalog-mock:
     image: platform-local/catalog-mock
+    # Only the tools no other server offers: a name offered twice is dropped by the gateway.
+    entrypoint: ["/opt/venv/bin/catalog", "--root", "/mock"]
+    command: ["mock", "--host", "0.0.0.0"]
+    volumes:
+      - ../../agent-catalog/tools/card.get_statement.yaml:/mock/tools/card.get_statement.yaml:ro
+      - ../../agent-catalog/tools/card.create_installment.yaml:/mock/tools/card.create_installment.yaml:ro
+      - ../../agent-catalog/tools/kb.search.yaml:/mock/tools/kb.search.yaml:ro
     ports: ["127.0.0.1:8420:8420"]
     build:
       context: ../../agent-catalog
@@ -164,6 +325,13 @@ services:
       TOOLS_KEY_FILE: /keys/tools.key
       DOCKET_HOST: docket:8100
       DOCKET_KEY_FILE: /keys/docket.key
+      DEVTOOLS_MCP_URL: http://tool-servers:8421/mcp
+      DEVTOOLS_KEY_FILE: /keys/devtools.key
+      PEER_MCP_URL: http://peer:8422/mcp
+      PEER_KEY_FILE: /keys/peer.key
+      CONTENT_HOST: content-store:8404
+      GIT_HOST: git:8080
+      GIT_KEY_FILE: /keys/git.key
       PACKAGES_HOST: package-store:80
       TOOL_CALLS_PER_MINUTE: "60"
     volumes:
@@ -187,7 +355,9 @@ services:
     env_file: [{path: .state/litellm.env, required: false}]
     environment:
       VLLM_API_BASE: ${VLLM_API_BASE:-http://stubs:8000/v1}
-      VLLM_API_KEY: unused
+      VLLM_API_KEY: ${VLLM_API_KEY:-unused}
+      # Read by agent-gateway/llm/config.yaml once it takes the model name from here.
+      VLLM_MODEL: ${VLLM_MODEL:-hosted_vllm/kurum-ici-llm-2026-09}
       DOCKET_URL: http://docket:8100
       OTEL_EXPORTER: otlp_http
       OTEL_ENDPOINT: http://otel-collector:4318
@@ -234,18 +404,19 @@ services:
   # Built here, run in k3s: `docker compose --profile images build`.
   controller-image:
     profiles: [images]
-    image: platform-local/runtime-controller
+    image: platform-local/runtime-controller:e2e
     build: &runtime-build
       context: ../../agent-runtime
       target: controller
       additional_contexts:
         contracts: ../contracts
+        content: ../content-store/client
         sdk: ../../agent-registry-sdk
         runner: ../../agent-runner
 
   box-image:
     profiles: [images]
-    image: platform-local/agent-box
+    image: platform-local/agent-box:e2e
     build:
       <<: *runtime-build
       target: box
@@ -327,7 +498,7 @@ services:
       LANGFUSE_INIT_USER_EMAIL: admin@local.test
       LANGFUSE_INIT_USER_NAME: admin
       HOSTNAME: 0.0.0.0
-      NODE_OPTIONS: --max-old-space-size=768
+      NODE_OPTIONS: --max-old-space-size=1536
     ports: ["127.0.0.1:3000:3000"]
     depends_on: &langfuse-needs
       postgres: {condition: service_healthy}
@@ -338,7 +509,7 @@ services:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/public/health"]
       interval: 5s
       retries: 90
-    mem_limit: 1200m
+    mem_limit: 2000m
 
   langfuse-worker:
     profiles: [langfuse]
@@ -366,14 +537,14 @@ services:
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --maxmemory-policy noeviction"]
     mem_limit: 192m
 
+  # Objects of content-store, and of Langfuse when it runs.
   minio:
-    profiles: [langfuse]
     image: cgr.dev/chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b
     env_file: [{path: .state/minio.env, required: false}]
     entrypoint: ["sh", "-c"]
     command: ["mkdir -p /data/langfuse && exec minio server /data"]
     volumes: [minio:/data]
-    mem_limit: 300m
+    mem_limit: 256m
 
 volumes:
   store: {}

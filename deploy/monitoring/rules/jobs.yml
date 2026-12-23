@@ -1,0 +1,30 @@
+groups:
+  - name: platform-jobs
+    rules:
+      - alert: PolicyBundleNotPublished
+        expr: policy_bundle_build_ok == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "The policy bundle cannot be published; the old rules stay active"
+          runbook: >-
+            Read the log of policy-bundler. A rule that does not compile or a name collision names
+            the agent: drain or retire that version in docket. If docket or the store is down,
+            restore it; the next round publishes by itself.
+      # Needs kube-state-metrics.
+      - alert: DriftFound
+        expr: kube_job_status_failed{namespace="platform", job_name=~"audit-drift-.*"} > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "What runs differs from what Git says"
+          runbook: >-
+            The log of the job lists each difference. Restore the cluster or docket from Git, or
+            open a change in Git if the live state is the intended one.
+      - alert: AuditArchiveFailed
+        expr: kube_job_status_failed{namespace="platform", job_name=~"audit-archive-.*"} > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "The audit archive failed or an earlier delivery was changed"
+          runbook: >-
+            The log of the job names the delivery. Do not delete it; report it to security and
+            compare it with the copy in the institution's immutable archive.

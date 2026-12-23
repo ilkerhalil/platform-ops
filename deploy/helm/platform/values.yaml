@@ -9,7 +9,26 @@ monitoringNamespace: monitoring
 # Changes when a mounted config file changes, so that pods restart.
 configHash: ""
 
+# USD per million input and output tokens of every model, as JSON, the same as
+# agent-gateway/llm/config.yaml: '{"kurum-ici-llm@2026-09": [1.0, 2.0]}'. No default: without it
+# the release fails, because a run would cost nothing and budgets would never apply.
+modelPrices: ""
+
+# The claim needs a storage class that offers ReadWriteMany.
+packageStore:
+  storageClass: ""
+  size: 10Gi
+
+# platform-api: which repository or board starts which agent, and the flows by name
+# (platform-api/README.md). Accounts in agent_accounts start nothing.
+webhooks:
+  agent_accounts: [platform-agents]
+  routes: []
+flows: {}
+
 ingress:
+  # trace-reader for people (`iz`); empty: no route. Same TLS Secret.
+  traceHost: ""
   host: ""
   className: nginx
   tlsSecret: platform-api-tls
@@ -19,7 +38,7 @@ services:
     replicas: 2
     image: {repository: "", digest: ""}
     ports: [8401]
-    from: [agentgateway, policy-service, docket]
+    from: [agentgateway, policy-service, docket, content-store, trace-reader, failure-clusters, peer]
     fromIngress: true
     envSecret: platform-api
     env:
@@ -27,8 +46,16 @@ services:
       PLATFORM_DOCKET_URL: http://docket-registry:8100
       PLATFORM_RUNTIME_URL: http://runtime-controller.agent-runs:8403
       PLATFORM_RUN_TOKEN_KEY_FILE: /keys/run-token.pem
-    mounts:
+      PLATFORM_TOOLS_DIR: /tools
+      PLATFORM_FLOWS_DIR: /flows
+      PLATFORM_WEBHOOK_ROUTES: /routes/webhooks.yaml
+      PLATFORM_CONTENT_STORE_URL: http://content-store:8404
+      PLATFORM_LITELLM_URL: http://litellm:4000
+    mounts: &platform-mounts
       /keys: {secret: platform-api-keys}
+      /tools: {configMap: policy-tools}
+      /flows: {configMap: platform-flows}
+      /routes: {configMap: platform-routes}
     migrate: [alembic, upgrade, head]
     probe: {httpGet: {path: /healthz, port: 8401}}
     resources: &small
@@ -42,8 +69,7 @@ services:
     command: [python, -m, platform_api.worker]
     envSecret: platform-api
     envOf: platform-api
-    mounts:
-      /keys: {secret: platform-api-keys}
+    mounts: *platform-mounts
     probe:
       exec:
         command:
@@ -67,6 +93,7 @@ services:
       POLICY_DOCKET_URL: http://docket-registry:8100
       POLICY_GRANT_KEYS_DIR: /grant-keys
       POLICY_TOOLS_DIR: /tools
+      POLICY_TOOL_LIST_URLS: '["http://agentgateway:8411/tools","http://agentgateway:8411/devtools","http://agentgateway:8411/peer"]'
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     mounts:
       /secrets: {secret: policy-service-token}
@@ -74,6 +101,32 @@ services:
       /tools: {configMap: policy-tools}
     probe: {httpGet: {path: /healthz, port: 8402}}
     resources: *small
+    # OPA answers on localhost only; 8282 is health and metrics. It loads the signed bundle.
+    sidecars:
+      - name: opa
+        image: openpolicyagent/opa:1.10.1@sha256:4715d0574ca2f8c5ecd65b4e5b0833a53aea0f79c31e52a93972b104bbd614fd
+        args:
+          - run
+          - --server
+          - --addr=127.0.0.1:8181
+          - --diagnostic-addr=0.0.0.0:8282
+          - --config-file=/opa/opa.yaml
+          - --set-file=keys.policy-bundle.key=/opa-key/bundle.pub
+        env: [{name: PACKAGE_STORE_URL, value: "http://package-store"}]
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+          - {name: opa-config, mountPath: /opa, readOnly: true}
+          - {name: opa-key, mountPath: /opa-key, readOnly: true}
+        readinessProbe: {httpGet: {path: /health, port: 8282}}
+        resources:
+          requests: {cpu: 50m, memory: 64Mi}
+          limits: {memory: 192Mi}
+    extraVolumes:
+      - {name: opa-config, configMap: {name: opa-config}}
+      - {name: opa-key, secret: {secretName: policy-bundle-public-key, defaultMode: 0440}}
 
   agentgateway:
     replicas: 3
@@ -83,6 +136,8 @@ services:
     args: [-f, /config/agentgateway.yaml]
     ports: [8410]
     fromBoxes: true
+    # SESSION_KEY: 32 random bytes in hex, the same for all replicas.
+    envSecret: agentgateway-env
     env:
       OTLP_HOST: otel-collector:4318
       PLATFORM_URL: http://platform-api:8401
@@ -93,12 +148,139 @@ services:
       DOCKET_KEY_FILE: /keys/docket.key
       TOOLS_KEY_FILE: /keys/tools.key
       TOOLS_MCP_URL: ""
-      PACKAGES_HOST: ""
+      PACKAGES_HOST: package-store:80
+      DEVTOOLS_MCP_URL: http://tool-servers:8421/mcp
+      DEVTOOLS_KEY_FILE: /keys/devtools.key
+      PEER_MCP_URL: http://peer:8422/mcp
+      PEER_KEY_FILE: /keys/peer.key
+      CONTENT_HOST: content-store:8404
+      # The team's Git server (host:port); it carries agent-runtime/deploy/git/pre-receive.
+      GIT_HOST: ""
+      GIT_KEY_FILE: /keys/git.key
       TOOL_CALLS_PER_MINUTE: "60"
     mounts:
       /config: {configMap: agentgateway-config}
       /keys: {secret: agentgateway-keys}
     probe: {tcpSocket: {port: 8410}}
+    resources: *small
+    # tools/list without a token, for policy-service only.
+    internal: {port: 8411, from: [policy-service]}
+
+  content-store:
+    replicas: 2
+    image: {repository: "", digest: ""}
+    ports: [8404]
+    from: [agentgateway, platform-api, platform-worker, trace-reader]
+    envSecret: content-store
+    env:
+      CONTENT_S3_ENDPOINT: ""
+      CONTENT_S3_BUCKET: platform-content
+      CONTENT_S3_ACCESS_KEY_FILE: /s3/access-key
+      CONTENT_S3_SECRET_KEY_FILE: /s3/secret-key
+      CONTENT_KEYS_DIR: /keys
+      CONTENT_ACTIVE_KEY: ""
+      CONTENT_RUN_JWKS_URL: http://platform-api:8401/.well-known/jwks.json
+      CONTENT_OIDC_JWKS_URL: ""
+      CONTENT_OIDC_ISSUER: ""
+      CONTENT_OIDC_AUDIENCE: platform-api
+    mounts:
+      /s3: {secret: content-store-s3}
+      /keys: {secret: content-store-keys}
+    probe: {httpGet: {path: /healthz, port: 8404}}
+    resources: *small
+
+  # One run's trace, short (OPS-09). failure-clusters and people read it.
+  trace-reader:
+    replicas: 2
+    image: {repository: "", digest: ""}
+    ports: [8405]
+    from: [failure-clusters]
+    fromIngress: true
+    envSecret: trace-reader
+    env:
+      TRACE_OIDC_ISSUER: ""
+      TRACE_OIDC_AUDIENCE: platform-api
+      TRACE_OIDC_JWKS_URL: ""
+      TRACE_PLATFORM_API_URL: http://platform-api:8401
+      TRACE_CONTENT_URL: http://content-store:8404
+      TRACE_LANGFUSE_URL: http://langfuse-web.langfuse:3000
+    probe: {tcpSocket: {port: 8405}}
+    resources: *small
+
+  policy-bundler:
+    replicas: 2
+    image: {repository: "", digest: ""}
+    ports: [8406]
+    from: [docket]
+    fromMonitoring: true
+    envSecret: policy-bundler
+    env:
+      BUNDLER_DOCKET_URL: http://docket-registry:8100
+      BUNDLER_DOCKET_KEY_FILE: /keys/docket.key
+      BUNDLER_STORE: /store
+      BUNDLER_SIGNING_KEY_FILE: /keys/signing.pem
+      BUNDLER_WEBHOOK_SECRET_FILE: /keys/webhook.secret
+      BUNDLER_ENVS: test,pilot
+    mounts:
+      /keys: {secret: policy-bundler-keys}
+      /store: {claim: package-store, writable: true}
+    # Subscribes the service to docket's publish events.
+    migrate: [policy-bundler, init-webhook, "http://policy-bundler:8406/webhook"]
+    probe: {httpGet: {path: /healthz, port: 8406}}
+    resources: *small
+
+  # Jira and GitHub as MCP tools. One replica: Jira has no unique constraint, a lock in the
+  # process orders repeated writes (agent-gateway/tool-servers/README.md).
+  tool-servers:
+    replicas: 1
+    imageOf: policy-service
+    command: [/opt/venv/bin/python, -m, tool_servers]
+    ports: [8421]
+    from: [agentgateway]
+    env:
+      TOOLS_KEY_FILE: /keys/devtools.key
+      TOOLS_JIRA_URL: ""
+      TOOLS_JIRA_TOKEN_FILE: /keys/jira.token
+      TOOLS_GITHUB_URL: ""
+      TOOLS_GITHUB_TOKEN_FILE: /keys/github.token
+    mounts:
+      /keys: {secret: tool-servers}
+    probe: {tcpSocket: {port: 8421}}
+    resources: *small
+
+  # agent.peer_call: asks platform-api for the child run.
+  peer:
+    replicas: 2
+    imageOf: policy-service
+    command: [/opt/venv/bin/python, -m, tool_servers.peer]
+    ports: [8422]
+    from: [agentgateway]
+    env:
+      PEER_KEY_FILE: /keys/peer.key
+      PEER_PLATFORM_URL: http://platform-api:8401
+      PEER_PLATFORM_TOKEN_FILE: /keys/service-token
+    mounts:
+      /keys: {secret: peer-server}
+    probe: {tcpSocket: {port: 8422}}
+    resources: *small
+
+  # Also holds policy/bundle.tar.gz. GET is open inside the cluster, PUT needs PACKAGE_STORE_TOKEN.
+  package-store:
+    replicas: 2
+    image:
+      repository: nginxinc/nginx-unprivileged
+      digest: sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+    ports: [8080]
+    servicePort: 80
+    from: [agentgateway, policy-service]
+    fromController: true
+    envSecret: package-store
+    env: {}
+    mounts:
+      /etc/nginx/templates: {configMap: package-store}
+      /etc/nginx/conf.d: {emptyDir: true, writable: true}
+      /store: {claim: package-store, writable: true}
+    probe: {httpGet: {path: /healthz, port: 8080}}
     resources: *small
 
   litellm:
@@ -106,7 +288,7 @@ services:
     image: {repository: "", digest: ""}
     ports: [4000]
     fromBoxes: true
-    from: [platform-api]
+    from: [platform-api, failure-clusters]
     envSecret: litellm
     env:
       DOCKET_URL: http://docket-registry:8100
@@ -158,7 +340,7 @@ external:
   docket:
     selector: {app: agent-registry, component: registry}
     ports: [8100]
-    from: [agentgateway, platform-api, policy-service, litellm, docket-admission]
+    from: [agentgateway, platform-api, policy-service, litellm, docket-admission, policy-bundler, audit-drift]
     fromMonitoring: true
   # docket's admission webhook. The Kubernetes API server calls it and is not a pod.
   docket-admission:

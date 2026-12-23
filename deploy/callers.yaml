@@ -1,0 +1,9 @@
+# docket's catalogue of callers: who a manifest may name in allowed_callers. docket reads it from a
+# file only, so this one replaces the image's catalogs/callers.yaml (deploy.sh). An agent that
+# calls other agents needs an entry `agent:<name>` here.
+callers:
+  - {id: ic-portal, owner: claims-team, description: Internal customer service portal}
+  - {id: platform-api, owner: platform-team, description: Agent platform invoke API}
+  - {id: webhook-github, owner: platform-team, description: GitHub events through platform-api}
+  - {id: webhook-jira, owner: platform-team, description: Jira events through platform-api}
+  - {id: "agent:claim-coordinator", owner: claims-team, description: Asks claim-triage}

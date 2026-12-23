@@ -32,7 +32,9 @@ def test_replicas_budgets_probes_and_digests(manifests: list[dict[str, Any]]) ->
     budgets = of_kind(manifests, "PodDisruptionBudget")
     assert set(budgets) == set(deployments) | {"docket", "docket-admission"}
     for name, deployment in deployments.items():
-        assert deployment["spec"]["replicas"] >= (3 if name == "agentgateway" else 2), name
+        # tool-servers: one replica, its lock orders repeated Jira writes.
+        least = {"agentgateway": 3, "tool-servers": 1}.get(name, 2)
+        assert deployment["spec"]["replicas"] >= least, name
         pod = deployment["spec"]["template"]["spec"]
         for container in pod["containers"] + pod.get("initContainers", []):
             image, _, digest = container["image"].partition("@sha256:")
@@ -74,6 +76,24 @@ def test_no_secret_is_in_the_chart_or_its_values(manifests: list[dict[str, Any]]
 def test_an_image_without_digest_is_refused() -> None:
     with pytest.raises(RuntimeError, match=r"services\.\S+\.image\.repository is required"):
         render("pilot", ours=[])
+
+
+@pytest.mark.parametrize(
+    "prices", [None, "", "{}", '{"m": [0.0, 2.0]}', '{"m": [1.0]}', "not json"]
+)
+def test_a_missing_or_zero_price_fails_the_release(prices: str | None) -> None:
+    with pytest.raises(RuntimeError, match="modelPrices"):
+        render("pilot", prices=prices)
+
+
+def test_the_tool_listing_port_is_only_for_policy_service(
+    manifests: list[dict[str, Any]],
+) -> None:
+    rules = of_kind(manifests, "NetworkPolicy")["agentgateway"]["spec"]["ingress"]
+    open_to = [r["from"] for r in rules if {"protocol": "TCP", "port": 8411} in r["ports"]]
+    assert open_to == [
+        [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "policy-service"}}}]
+    ]
 
 
 def test_our_listening_ports_are_those_of_the_contract() -> None:

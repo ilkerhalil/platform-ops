@@ -10,6 +10,8 @@ langfuse:
     image:
       tag: "3.227.1@sha256:02c87eda9a9c6be5b3bf9a78041db86f06bad568d9dd434be3b3c1159f8d0579"
   replicas: 2
+  # The default heap is too small for langfuse-web.
+  additionalEnv: [{name: NODE_OPTIONS, value: "--max-old-space-size=1536"}]
   resources:
     requests: {cpu: 500m, memory: 1Gi}
     limits: {memory: 2Gi}

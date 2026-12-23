@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from jwt.algorithms import RSAAlgorithm
 
 STATE = Path(sys.argv[1])
-MARKER = "done-2"  # raise it when a value is added: everything is then generated anew
+MARKER = "done-6"  # raise it when a value is added: everything is then generated anew
 
 
 def write(name: str, content: str) -> None:
@@ -54,15 +54,21 @@ def main() -> None:
     }  # fmt: skip
     write("oidc/jwks.json", json.dumps({"keys": [jwk]}))
     write("oidc/key.pem", pem(oidc))
-    service_token = jwt.encode(
-        {
-            "iss": "local-idp", "aud": "platform-api", "sub": "policy-service",
-            "client_id": "policy-service", "tenant": "platform", "roles": ["service"],
+
+    def service_token(name: str) -> str:
+        claims = {
+
+            "iss": "local-idp", "aud": "platform-api", "sub": name,
+            "client_id": name, "tenant": "platform", "roles": ["service"],
             "exp": int(time.time()) + 30 * 86400,
-        },  # fmt: skip
-        pem(oidc), algorithm="RS256", headers={"kid": "local"},
-    )  # fmt: skip
-    write("policy/service-token", service_token)
+        }  # fmt: skip
+        return jwt.encode(claims, pem(oidc), algorithm="RS256", headers={"kid": "local"})
+
+    write("policy/service-token", service_token("policy-service"))
+    write("peer/service-token", service_token("peer-server"))
+    peer_key = token(24)
+    write("gateway/peer.key", peer_key)
+    write("peer/peer.key", peer_key)
 
     write("platform/run-token.pem", pem(ec.generate_private_key(ec.SECP256R1())))
     grant = ed25519.Ed25519PrivateKey.generate()
@@ -83,6 +89,8 @@ def main() -> None:
         "docket",
         DATABASE_URL=database("docket"),
         EVAL_SIGNING_KEY=eval_key,
+        # docket stores webhook secrets with it.
+        REGISTRY_WEBHOOK_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
         REGISTRY_API_KEYS=json.dumps(
             {
                 key: {"actor": name, "roles": [roles[name]], "tenants": ["*"]}
@@ -95,6 +103,10 @@ def main() -> None:
         PLATFORM_DATABASE_URL=database("platform", "postgresql+psycopg"),
         PLATFORM_PSEUDONYM_KEY=token(32),
         PLATFORM_RUNTIME_TOKEN=runtime_token,
+        PLATFORM_DATA_KEY=base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+        PLATFORM_GITHUB_WEBHOOK_SECRET=token(32),
+        PLATFORM_JIRA_WEBHOOK_SECRET=token(32),
+        PLATFORM_LITELLM_API_KEY=litellm_master,
     )
     env("policy", POLICY_DOCKET_API_KEY=api_keys["policy"])
     env("gateway", SESSION_KEY=token(32))
@@ -104,6 +116,24 @@ def main() -> None:
         LITELLM_MASTER_KEY=litellm_master,
         DOCKET_API_KEY=api_keys["litellm"],
     )
+    devtools_key, git_token = token(24), token(24)
+    write("gateway/devtools.key", devtools_key)
+    write("gateway/git.key", base64.b64encode(f"agent-box:{git_token}".encode()).decode())
+    env("git", GIT_TOKEN=git_token)
+    write("tools/devtools.key", devtools_key)
+    write("tools/jira.token", token(24))
+    write("tools/github.token", token(24))
+
+    bundle_key = ec.generate_private_key(ec.SECP256R1())
+    write("bundler/signing.pem", pem(bundle_key))
+    write("bundler/docket.key", api_keys["audit"])
+    write("bundler/webhook.secret", token(32))
+    public = bundle_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    write("opa/bundle.pub", public.decode())
+    env("bundler", BUNDLER_DATABASE_URL=database("bundler"))
+
     env("publish", REGISTRY_API_KEY=api_keys["seed"], EVAL_SIGNING_KEY=eval_key)
 
     public_key, secret_key = f"pk-lf-{token(16)}", f"sk-lf-{token(16)}"
@@ -113,6 +143,13 @@ def main() -> None:
     env("clickhouse", CLICKHOUSE_USER="langfuse", CLICKHOUSE_PASSWORD=clickhouse)
     env("redis", REDIS_PASSWORD=redis)
     env("minio", MINIO_ROOT_USER="langfuse", MINIO_ROOT_PASSWORD=s3)
+    env("content", CONTENT_DATABASE_URL=database("content"))
+    write("content/s3-access", "langfuse")
+    write("content/s3-secret", s3)
+    data_key = STATE / "content" / "data" / "k1.key"
+    data_key.parent.mkdir(parents=True, exist_ok=True)
+    data_key.write_bytes(secrets.token_bytes(32))
+    data_key.chmod(0o644)
     s3_keys = {
         f"LANGFUSE_S3_{kind}_{key}": value
         for kind in ("EVENT_UPLOAD", "MEDIA_UPLOAD")
@@ -132,6 +169,7 @@ def main() -> None:
         LANGFUSE_INIT_USER_PASSWORD=password,
         **s3_keys,
     )
+    env("trace", TRACE_LANGFUSE_PUBLIC_KEY=public_key, TRACE_LANGFUSE_SECRET_KEY=secret_key)
     write("langfuse-login.txt", f"admin@local.test {password}\n")
     env("grafana", GF_SECURITY_ADMIN_PASSWORD=token(12))
     write(MARKER, "")

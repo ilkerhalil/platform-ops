@@ -21,7 +21,7 @@ securityContext:
 volumeMounts:
   - {name: tmp, mountPath: /tmp}
   {{- range $path, $source := . }}
-  - {name: {{ $path | trimPrefix "/" }}, mountPath: {{ $path }}, readOnly: true}
+  - {name: {{ $path | trimPrefix "/" | replace "/" "-" | replace "." "-" }}, mountPath: {{ $path }}, readOnly: {{ not $source.writable }}}
   {{- end }}
 {{- end }}
 
@@ -41,9 +41,9 @@ spec:
         {{- range $s.ports }}
         - {protocol: TCP, port: {{ . }}}
         {{- end }}
-  {{- else if or $s.from $s.fromBoxes $s.fromIngress $s.fromMonitoring $s.metricsPort }}
+  {{- else if or $s.from $s.fromBoxes $s.fromController $s.fromIngress $s.fromMonitoring $s.metricsPort }}
   ingress:
-    {{- if or $s.from $s.fromBoxes $s.fromIngress }}
+    {{- if or $s.from $s.fromBoxes $s.fromController $s.fromIngress }}
     - from:
         {{- range $s.from }}
         {{- if hasKey $.root.Values.external . }}
@@ -55,6 +55,10 @@ spec:
         {{- if $s.fromBoxes }}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $.root.Values.boxNamespace }}}}
         {{- end }}
+        {{- if $s.fromController }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $.root.Values.boxNamespace }}}}
+          podSelector: {matchLabels: {app: runtime-controller}}
+        {{- end }}
         {{- if $s.fromIngress }}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $.root.Values.ingressNamespace }}}}
         {{- end }}
@@ -62,6 +66,14 @@ spec:
         {{- range $s.ports }}
         - {protocol: TCP, port: {{ . }}}
         {{- end }}
+    {{- end }}
+    {{- with $s.internal }}
+    - from:
+        {{- range .from }}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: {{ . }}}}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ .port }}}
     {{- end }}
     {{- if or $s.metricsPort $s.fromMonitoring }}
     - from:

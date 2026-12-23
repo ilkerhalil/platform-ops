@@ -1,0 +1,27 @@
+# Local environment only: a code agent with a repository, for the end-to-end run.
+agent: repo-writer
+version: 1.0.0
+purpose: Writes a note into its repository workspace
+type: code
+owner: claims-team
+tenant: kartlar
+engine: langgraph
+model: kurum-ici-llm@2026-09
+skills: []
+budget_usd_per_run: 0.05
+limits:
+  max_seconds: 120
+  max_steps: 10
+fallback: insan kuyrugu
+tools: []
+risk_level: 1
+data_scopes:
+- repo:platform/sample
+allowed_callers:
+- ic-portal
+- platform-api
+evals:
+  suite: repo-writer-v1
+  min_success_rate: 0.9
+  must_pass:
+  - regression-core

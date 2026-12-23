@@ -1,0 +1,8 @@
+# deploy/callers.yaml plus the agents that exist only here.
+callers:
+  - {id: ic-portal, owner: claims-team, description: Internal customer service portal}
+  - {id: platform-api, owner: platform-team, description: Agent platform invoke API}
+  - {id: webhook-github, owner: platform-team, description: GitHub events through platform-api}
+  - {id: webhook-jira, owner: platform-team, description: Jira events through platform-api}
+  - {id: "agent:claim-coordinator", owner: claims-team, description: Asks claim-triage}
+  - {id: "agent:front-desk", owner: claims-team, description: Local environment only}

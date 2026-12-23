@@ -127,9 +127,7 @@ def test_the_cluster_accepts_both_environments(cluster: None) -> None:
 
 def test_only_the_allowed_connections_work(cluster: None) -> None:
     kubectl("apply", "-n", "platform", "-f", "-", stdin=render("test"))
-    # agent-runtime still calls the namespaces agent-boxes and agent-platform (see deploy.sh).
-    box_policy = BOX_POLICY.read_text().replace("agent-boxes", "agent-runs")
-    kubectl("apply", "-f", "-", stdin=box_policy.replace("agent-platform", "platform"))
+    kubectl("apply", "-f", "-", stdin=BOX_POLICY.read_text())
     pods = {"apiVersion": "v1", "kind": "List", "items": [pod(name) for name in PODS]}
     wait_for(lambda: kubectl("apply", "-f", "-", stdin=json.dumps(pods)), 60)
     for name, (namespace, _, _) in PODS.items():

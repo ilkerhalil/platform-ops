@@ -1,0 +1,33 @@
+# Local environment only: a Jira reader and writer, for the end-to-end run.
+agent: ticket-helper
+version: 1.0.0
+purpose: Reads a Jira issue and adds a comment to it
+type: md
+owner: claims-team
+tenant: kartlar
+engine: langgraph
+model: kurum-ici-llm@2026-09
+skills: []
+budget_usd_per_run: 0.05
+limits:
+  max_seconds: 120
+  max_steps: 10
+fallback: insan kuyrugu
+tools:
+- jira.get_issue
+- jira.add_comment
+- github.create_draft_pr
+risk_level: 2
+data_scopes:
+- jira:read
+- jira:write
+- github:write
+allowed_callers:
+- ic-portal
+- platform-api
+- webhook-jira
+evals:
+  suite: ticket-helper-v1
+  min_success_rate: 0.9
+  must_pass:
+  - regression-core

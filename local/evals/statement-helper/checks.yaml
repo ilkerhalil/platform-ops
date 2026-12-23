@@ -1,0 +1,4 @@
+# Local environment only, synthetic.
+cases:
+  ok:
+  - {type: fields, values: [{any: [tamam]}]}

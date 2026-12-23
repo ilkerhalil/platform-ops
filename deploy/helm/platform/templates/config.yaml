@@ -1,0 +1,56 @@
+# platform-api's event routes and flows, from the values of the environment.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-routes
+data:
+  webhooks.yaml: {{ toYaml .Values.webhooks | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-flows
+data:
+  {{- range $name, $flow := .Values.flows }}
+  {{ $name }}.yaml: {{ toYaml $flow | quote }}
+  {{- else }} {}
+  {{- end }}
+---
+# The package store: `catalog release` and policy-bundler write it, runtime-controller, OPA and
+# (through agentgateway) the boxes read it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: package-store
+data:
+  store.conf.template: |
+    map "$request_method:$http_authorization" $denied {
+      default 1;
+      "~^(GET|HEAD):" 0;
+      "PUT:Bearer ${PACKAGE_STORE_TOKEN}" 0;
+    }
+    server {
+      listen 8080;
+      root /store;
+      client_max_body_size 50m;
+      # On the same volume, so that a finished upload appears by a rename.
+      client_body_temp_path /store/.tmp;
+      location = /healthz { return 200; }
+      location / {
+        if ($denied) { return 401; }
+        dav_methods PUT;
+        create_full_put_path on;
+      }
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: package-store
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  accessModes: [ReadWriteMany]
+  {{- with .Values.packageStore.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: {requests: {storage: {{ .Values.packageStore.size }}}}

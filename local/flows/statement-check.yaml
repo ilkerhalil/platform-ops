@@ -1,0 +1,18 @@
+# Two agents with a person between them, for the end-to-end run.
+flow: statement-check
+tenant: kartlar
+input:
+  type: object
+  additionalProperties: false
+  required: [text]
+  properties:
+    text: {type: string}
+steps:
+  - id: answer
+    agent: claim-triage
+    input: {text: {from: input.text}}
+  - id: check
+    person: Yanit musteriye uygun mu?
+  - id: summary
+    agent: statement-summary
+    input: {text: {from: input.text}}

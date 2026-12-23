@@ -1,0 +1,4 @@
+# Which events start which agent in the local environment (platform-api, "Webhooks").
+agent_accounts: [platform-bot]
+routes:
+  - {source: jira, match: KAN, tenant: kartlar, agent: ticket-helper}

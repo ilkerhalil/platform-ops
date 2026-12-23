@@ -1,0 +1,29 @@
+# Local environment only: calls another agent. It has no kb:read, so neither has its callee.
+agent: front-desk
+version: 1.0.0
+purpose: Answers statement questions by asking the specialist agent
+owner: claims-team
+tenant: kartlar
+type: md
+engine: langgraph
+model: kurum-ici-llm@2026-09
+skills: []
+budget_usd_per_run: 0.05
+limits:
+  max_seconds: 120
+  max_steps: 10
+fallback: insan kuyrugu
+tools:
+- agent.peer_call
+risk_level: 0
+data_scopes:
+- agent:call
+- cards:read
+allowed_callers:
+- ic-portal
+- platform-api
+evals:
+  suite: front-desk-v1
+  min_success_rate: 0.9
+  must_pass:
+  - regression-core

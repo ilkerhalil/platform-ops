@@ -278,6 +278,7 @@ peer tool server in agent-gateway. The result is external text (`untrusted_outpu
 - policy-service allows a scope only when it is in the child's grant and in `scope_ceiling`, and gives
   OPA that intersection.
 - A child may not call write or egress tools: 403 `child_read_only`. It cannot pause for an approval.
+  `/git` is closed to it with the same code.
 - Budget: an agent with `agent.peer_call` in its tools runs with half of its budget; all its children
   together get the other half, each at most its own budget. Seconds: what the parent has left.
 - Cancel, freeze and failure of the parent end its children. A child's cost is its own; the console

@@ -9,7 +9,24 @@ services:
   agentgateway:
     env:
       TOOLS_MCP_URL: http://catalog-mock:8420/mcp
-      PACKAGES_HOST: package-store.test.example.internal:80
+      GIT_HOST: git.test.example.internal:80
+  trace-reader:
+    env:
+      TRACE_OIDC_ISSUER: https://idp.test.example.internal/
+      TRACE_OIDC_JWKS_URL: https://idp.test.example.internal/jwks.json
+  content-store:
+    env:
+      CONTENT_S3_ENDPOINT: https://s3.test.example.internal
+      CONTENT_ACTIVE_KEY: k1
+      CONTENT_OIDC_ISSUER: https://idp.test.example.internal/
+      CONTENT_OIDC_JWKS_URL: https://idp.test.example.internal/jwks.json
+  policy-bundler:
+    env:
+      BUNDLER_ENVS: test
+  tool-servers:
+    env:
+      TOOLS_JIRA_URL: https://jira.test.example.internal
+      TOOLS_GITHUB_URL: https://github.test.example.internal/api/v3
   litellm:
     env:
       VLLM_API_BASE: http://vllm.test.example.internal/v1

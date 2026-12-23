@@ -35,8 +35,15 @@ def test_alerts_fire_when_they_should(tmp_path: Path) -> None:
     )  # fmt: skip
 
 
+def test_job_alerts_are_valid_rules() -> None:
+    docker(
+        "run", "--rm", "--memory", "200m", "--entrypoint", "promtool",
+        "-v", f"{MONITORING / 'rules'}:/m:ro", PROMETHEUS, "check", "rules", "/m/jobs.yml",
+    )  # fmt: skip
+
+
 def test_every_alert_says_what_to_do() -> None:
-    for rule in rules("platform.yml"):
+    for rule in rules("platform.yml") + rules("jobs.yml"):
         assert rule["annotations"]["runbook"], rule["alert"]  # type: ignore[index]
 
 
