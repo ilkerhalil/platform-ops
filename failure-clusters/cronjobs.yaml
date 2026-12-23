@@ -1,0 +1,45 @@
+# The weekly job (OPS-11), for the namespace `platform`. Before applying: IMAGE becomes the
+# digest-pinned failure-clusters image, the Secret comes from the vault (a service token with
+# `content_reader`, a LiteLLM key) and the model names are set.
+# `approve` is run by a person against a copy of the state volume, where `catalog` is installed.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: failure-clusters, namespace: platform}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 100Mi}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: failure-clusters, namespace: platform}
+spec:
+  schedule: "0 6 * * 1"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: failure-clusters}
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+          containers:
+            - name: run
+              image: IMAGE
+              command: [failure-clusters, run]
+              envFrom: [{secretRef: {name: failure-clusters}}]  # PLATFORM_API_TOKEN, LLM_KEY
+              env:
+                - {name: PLATFORM_API_URL, value: "http://platform-api:8401"}
+                - {name: TRACE_READER_URL, value: "http://trace-reader:8405"}
+                - {name: LLM_BASE_URL, value: "http://litellm:4000"}
+                - {name: SUMMARY_MODEL, value: SET_ME}
+                - {name: EMBEDDING_MODEL, value: SET_ME}
+                - {name: CLUSTER_STATE_DIR, value: /state}
+              volumeMounts:
+                - {name: state, mountPath: /state}
+              resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 512Mi}}
+          volumes:
+            - name: state
+              persistentVolumeClaim: {claimName: failure-clusters}
