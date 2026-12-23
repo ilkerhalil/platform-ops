@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "policy-bundler"
+version = "0.1.0"
+description = "Collects the rules of all published agents from docket into one signed OPA bundle"
+requires-python = ">=3.12"
+dependencies = ["docket-sdk>=0.3.0,<0.4", "httpx>=0.27", "psycopg[binary]>=3.2"]
+
+[project.scripts]
+policy-bundler = "policy_bundler.__main__:main"
+
+[dependency-groups]
+# docket-server's own dependencies: the tests run a real registry from ../../agent-registry/src.
+dev = [
+    "cryptography>=43",
+    "fastapi>=0.115",
+    "mypy>=1.13",
+    "psycopg[binary,pool]>=3.2",
+    "pydantic-settings>=2.6",
+    "pyjwt>=2.9",
+    "pytest>=8.3",
+    "pyyaml>=6.0",
+    "ruff>=0.7",
+    "types-pyyaml",
+    "uvicorn>=0.32",
+]
+
+[tool.uv.sources]
+docket-sdk = { path = "../../agent-registry-sdk" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["policy_bundler"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+strict = true
+packages = ["policy_bundler"]
